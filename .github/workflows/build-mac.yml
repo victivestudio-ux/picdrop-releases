@@ -1,0 +1,41 @@
+name: Build & Publish macOS
+
+# Jalan otomatis setiap kali tag versi baru di-push, misalnya:
+#   git tag v0.1.7
+#   git push origin v0.1.7
+#
+# GitHub akan menjalankan build ini di komputer macOS milik GitHub
+# (gratis, tidak perlu Mac fisik sama sekali), lalu upload hasil .dmg/.zip
+# ke GitHub Release yang sama dipakai untuk auto-update.
+#
+# Bisa juga dipicu manual lewat tab "Actions" di GitHub (tombol
+# "Run workflow") tanpa perlu push tag, untuk testing.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch: {}
+
+jobs:
+  build-mac:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout kode
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependency
+        run: npm install
+
+      - name: Build dan publish ke GitHub Releases
+        run: npx electron-builder --mac --publish always
+        env:
+          # GH_TOKEN diambil dari GitHub Secrets repo ini (Settings ->
+          # Secrets and variables -> Actions -> New repository secret).
+          # Pakai token yang SAMA dengan yang dipakai untuk publish Windows.
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}

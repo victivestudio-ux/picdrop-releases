@@ -1,0 +1,65 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('api', {
+  pickFolder: () => ipcRenderer.invoke('pick-folder'),
+  scanFolder: (folderPath, mode, recursive) => ipcRenderer.invoke('scan-folder', { folderPath, mode, recursive }),
+  listFiles: (folderPath, mode, recursive) => ipcRenderer.invoke('list-files', { folderPath, mode, recursive }),
+  getExifDate: (filePath) => ipcRenderer.invoke('get-exif-date', filePath),
+  getThumbnail: (filePath) => ipcRenderer.invoke('get-thumbnail', filePath),
+  systemStats: () => ipcRenderer.invoke('system-stats'),
+  startUpload: (files, config) => ipcRenderer.invoke('start-upload', { files, config }),
+  uploadControl: (action) => ipcRenderer.invoke('upload-control', action),
+  fotoyuLogin: (identifier, password) => ipcRenderer.invoke('fotoyu-login', { identifier, password }),
+  fotoyuSearchFototree: (query, token) => ipcRenderer.invoke('fotoyu-search-fototree', { query, token }),
+  fotoyuTreeDetail: (treeId, token) => ipcRenderer.invoke('fotoyu-tree-detail', { treeId, token }),
+  fotoyuCreationsCounts: (date, token) => ipcRenderer.invoke('fotoyu-creations-counts', { date, token }),
+  fotoyuCreationsList: (date, page, token, filter) => ipcRenderer.invoke('fotoyu-creations-list', { date, page, token, filter }),
+  fotoyuCreationDetails: (contentId, token) => ipcRenderer.invoke('fotoyu-creation-details', { contentId, token }),
+  fotoyuTopEventsBySales: (token) => ipcRenderer.invoke('fotoyu-top-events-by-sales', { token }),
+  onTopEventsProgress: (callback) => {
+    ipcRenderer.on('top-events-progress', (event, data) => callback(data));
+  },
+  fotoyuTreeScanSellers: (treeId, token, expectedTotal) => ipcRenderer.invoke('fotoyu-tree-scan-sellers', { treeId, token, expectedTotal }),
+  fotoyuTreeScanCancel: () => ipcRenderer.invoke('fotoyu-tree-scan-cancel'),
+  saveTreeScan: (treeId, item, sellers, total) => ipcRenderer.invoke('save-tree-scan', { treeId, item, sellers, total }),
+  loadTreeScan: (treeId) => ipcRenderer.invoke('load-tree-scan', treeId),
+  listTreeScans: () => ipcRenderer.invoke('list-tree-scans'),
+  removeTreeScan: (treeId) => ipcRenderer.invoke('remove-tree-scan', treeId),
+  onTreeScanProgress: (callback) => {
+    ipcRenderer.on('tree-scan-progress', (event, data) => callback(data));
+  },
+  saveSession: (account) => ipcRenderer.invoke('save-session', account),
+  loadSessions: () => ipcRenderer.invoke('load-sessions'),
+  setActiveSession: (username) => ipcRenderer.invoke('set-active-session', username),
+  removeSession: (username) => ipcRenderer.invoke('remove-session', username),
+  getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+  checkLicense: () => ipcRenderer.invoke('check-license'),
+  activateLicense: (key) => ipcRenderer.invoke('activate-license', key),
+  savePresets: (presets) => ipcRenderer.invoke('save-presets', presets),
+  loadPresets: () => ipcRenderer.invoke('load-presets'),
+  onUploadProgress: (callback) => {
+    ipcRenderer.on('upload-progress', (event, data) => callback(data));
+  },
+  onCompressProgress: (callback) => {
+    ipcRenderer.on('compress-progress', (event, data) => callback(data));
+  },
+  onUploadError: (callback) => {
+    ipcRenderer.on('upload-error', (event, data) => callback(data));
+  },
+  onFileStatus: (callback) => {
+    ipcRenderer.on('file-status', (event, data) => callback(data));
+  },
+  onRetryRound: (callback) => {
+    ipcRenderer.on('retry-round', (event, data) => callback(data));
+  },
+  onRetryExhausted: (callback) => {
+    ipcRenderer.on('retry-exhausted', (event, data) => callback(data));
+  },
+  onDebugLog: (callback) => {
+    ipcRenderer.on('debug-log', (event, data) => callback(data));
+  },
+  onUpdateDownloaded: (callback) => {
+    ipcRenderer.on('update-downloaded', (event, data) => callback(data));
+  },
+  sendUpdateChoice: (choice) => ipcRenderer.send('update-user-choice', choice),
+});

@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<title>Picdrop Upload Assistant</title>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <div id="licenseOverlay" class="login-overlay" style="z-index:500;">
+      <div class="login-card">
+        <div class="login-eyebrow">AKTIVASI</div>
+        <h2 class="login-title">Aktifkan Picdrop Upload Assistant</h2>
+        <div class="field">
+          <label>Kode Lisensi</label>
+          <input type="text" id="licenseKeyInput" placeholder="PICDROP-XXXX-XXXX-XXXX" style="text-transform:uppercase;" />
+        </div>
+        <button class="btn btn-primary btn-lg" id="licenseSubmitBtn">Aktifkan</button>
+        <div id="licenseNote" class="login-note">
+          Masukkan kode lisensi yang kamu terima. Kode ini hanya berlaku untuk perangkat ini.
+        </div>
+        <button class="login-close" id="licenseCloseBtn" style="display:none;">✕</button>
+      </div>
+    </div>
+
+    <div id="loginOverlay" class="login-overlay">
+      <div class="login-card">
+        <div class="login-eyebrow">LOGIN TO FOTOYU</div>
+        <h2 class="login-title">Login to FotoYu</h2>
+        <div class="field">
+          <label>Nama Pengguna, Email, atau Nomor Ponsel</label>
+          <input type="text" id="loginUsername" placeholder="Masukkan nama pengguna, email, atau nomor ponsel kamu" />
+        </div>
+        <div class="field" style="position:relative;">
+          <label>Password</label>
+          <input type="password" id="loginPassword" placeholder="Masukkan kata sandi Anda" />
+        </div>
+        <button class="btn btn-primary btn-lg" id="loginSubmitBtn">Login</button>
+        <div id="loginNote" class="login-note">
+          Password disimpan terenkripsi di perangkat (OS keychain) dan tidak dikirim ke antarmuka aplikasi. Aplikasi dapat login otomatis saat dibuka kembali jika token masih valid.
+        </div>
+        <button class="login-close" id="loginCloseBtn">✕</button>
+      </div>
+    </div>
+
+    <div id="updateOverlay" class="login-overlay" style="z-index:600;">
+      <div class="update-dialog">
+        <div class="update-dialog-hero">
+          <img src="assets/picdrop-wordmark.png" alt="Picdrop" class="update-dialog-logo" />
+        </div>
+        <div class="update-dialog-body">
+          <div class="update-dialog-tags">
+            <span class="update-tag update-tag-accent" id="updateTagRequired">Wajib</span>
+            <span class="update-tag update-tag-outline" id="updateTagVersion">v0.0.0</span>
+            <span class="update-dialog-size" id="updateTagSize"></span>
+          </div>
+          <h3 class="update-dialog-title">Pembaruan Aplikasi Tersedia</h3>
+          <p class="update-dialog-desc">Versi terbaru sudah siap dipasang. Perbarui sekarang untuk mendapatkan fitur terbaru dan perbaikan keamanan.</p>
+          <div class="update-dialog-hr"></div>
+          <div>
+            <div class="update-dialog-kicker">Yang baru</div>
+            <ul class="update-dialog-notes" id="updateNotesList">
+              <li>Peningkatan performa dan perbaikan bug</li>
+            </ul>
+          </div>
+          <div class="update-dialog-actions">
+            <button class="btn update-btn-ghost" id="updateLaterBtn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
+              Nanti Saja
+            </button>
+            <button class="btn update-btn-primary" id="updateNowBtn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="M8 11l4 4 4-4"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></svg>
+              Update Sekarang
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="assets/picdrop-wordmark.png" alt="Picdrop" class="brand-wordmark-img" />
+        <div class="brand-sub">Upload Assistant</div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-page="upload">Upload</button>
+        <button class="nav-item" data-page="dashboard">Dashboard</button>
+        <button class="nav-item" data-page="tree">Analisa Event</button>
+        <button class="nav-item" data-page="analytics">Analisa Fotomu</button>
+        <button class="nav-item" data-page="accounts">Accounts</button>
+        <button class="nav-item" data-page="settings">Settings</button>
+        <button class="nav-item" data-page="guide">Panduan</button>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <div class="stat-row">
+          <span>CPU</span>
+          <div class="bar"><div id="cpuBar" class="bar-fill cpu"></div></div>
+          <span id="cpuVal">0%</span>
+        </div>
+        <div class="stat-row">
+          <span>RAM</span>
+          <div class="bar"><div id="ramBar" class="bar-fill ram"></div></div>
+          <span id="ramVal">0%</span>
+        </div>
+        <div class="account-chip" id="sidebarAccountChip">
+          <div class="avatar">?</div>
+          <div>
+            <div class="account-name">—</div>
+            <div class="account-status"><span class="dot"></span> Aktif</div>
+          </div>
+        </div>
+        <div class="app-version" id="appVersionLabel">—</div>
+      </div>
+    </aside>
+
+    <main class="content">
+      <!-- DASHBOARD -->
+      <section id="page-dashboard" class="page">
+        <header class="page-header">
+          <div>
+            <h1>Dashboard</h1>
+            <div class="page-sub">Ringkasan aktivitas upload Anda</div>
+          </div>
+        </header>
+
+        <div class="card-grid">
+          <div class="stat-card-v2">
+            <div class="sc-icon sc-icon-cyan">↑</div>
+            <div>
+              <div class="sc-value" id="statTotalUploaded">0 <span class="sc-unit">foto</span></div>
+              <div class="sc-label">Total Uploads Bulan Ini</div>
+            </div>
+          </div>
+          <div class="stat-card-v2">
+            <div class="sc-icon sc-icon-green">✓</div>
+            <div>
+              <div class="sc-value" id="statBatchDone">0</div>
+              <div class="sc-label">Batch Selesai</div>
+            </div>
+          </div>
+          <div class="stat-card-v2">
+            <div class="sc-icon sc-icon-yellow">⧉</div>
+            <div>
+              <div class="sc-value" id="statDup">0</div>
+              <div class="sc-label">Duplikat Dilewati</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="dash-row">
+          <div class="panel">
+            <div class="panel-title-row">
+              <div class="panel-title">Upload 30 Hari Terakhir</div>
+              <div class="hint-text">Avg — foto/hari</div>
+            </div>
+            <svg id="uploadChart" viewBox="0 0 560 260" class="chart-svg"></svg>
+          </div>
+          <div class="panel">
+            <div class="panel-title">Batch Terbaru</div>
+            <div class="empty-hint" id="batchTerbaruBox" style="min-height:220px; display:flex; align-items:center; justify-content:center;">Belum ada batch.</div>
+          </div>
+        </div>
+
+        <div class="dash-row">
+          <div class="panel">
+            <div class="panel-title-row">
+              <div class="panel-title">Event Terpopuler</div>
+              <button class="btn btn-outline btn-sm" id="loadTopEventsBtn">Muat</button>
+            </div>
+            <div id="topEventsStatus" class="hint-text" style="margin-bottom:8px;"></div>
+            <div class="empty-hint" id="eventTerpopulerBox" style="min-height:220px; display:flex; align-items:center; justify-content:center;">Belum ada data event. Klik "Muat" untuk cek.</div>
+          </div>
+          <div class="panel">
+            <div class="panel-title">Kecepatan Rata-rata</div>
+            <svg viewBox="0 0 200 130" class="gauge-svg">
+              <path d="M 20 110 A 80 80 0 0 1 180 110" class="gauge-track" />
+              <path id="gaugeFill" d="M 20 110 A 80 80 0 0 1 180 110" class="gauge-fill" />
+            </svg>
+            <div class="gauge-label"><span id="gaugeValue">0.0</span><span class="gauge-unit">MB/s</span></div>
+            <div class="gauge-range"><span>0</span><span id="gaugeMax">18</span></div>
+            <div class="hint-text" style="text-align:center;">Rata-rata kecepatan upload semua batch</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- UPLOAD -->
+      <section id="page-upload" class="page active">
+        <header class="page-header">
+          <div>
+            <h1>Upload Karyamu</h1>
+            <div class="page-sub">Unggah foto ke FotoYu dengan aman</div>
+          </div>
+          <button class="btn btn-outline" id="openLoginBtn">Login akun</button>
+        </header>
+
+        <div class="upload-grid">
+          <div class="upload-grid-left">
+            <div class="panel">
+              <div class="panel-title">Event &amp; Harga</div>
+              <div class="field" style="position:relative;">
+                <label>CARI FOTOTREE <span class="label-hint">live dari FotoYu</span></label>
+                <input id="fototree" type="text" placeholder="Ketik nama event / FotoTree…" autocomplete="off" />
+                <div id="fototreeSuggestions" class="suggestions-box"></div>
+                <div class="field-warn">Cari dan pilih event dari FotoYu agar upload masuk ke FotoTree yang benar.</div>
+              </div>
+              <div class="field-row">
+                <div class="field grow" style="max-width:220px;">
+                  <label>HARGA PER FOTO (IDR)</label>
+                  <div class="price-input">
+                    <span class="price-prefix">Rp</span>
+                    <input id="basePrice" type="text" value="30000" />
+                  </div>
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field grow">
+                  <label>TANGGAL <span class="label-hint">auto dari foto</span></label>
+                  <input id="uploadDate" type="date" disabled />
+                </div>
+                <div class="field grow">
+                  <label>WAKTU <span class="label-hint">auto dari foto</span></label>
+                  <input id="uploadTime" type="time" disabled />
+                </div>
+              </div>
+              <div class="field checkbox-field" style="margin-top:8px;">
+                <input type="checkbox" id="customDate" />
+                <label for="customDate">Tanggal custom (kalau mati: otomatis dari EXIF tiap foto)</label>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">Folder sumber</div>
+              <div class="field">
+                <label>PATH FOLDER</label>
+                <div class="folder-row">
+                  <input id="folderPath" type="text" readonly placeholder="Pilih folder sumber untuk memindai foto atau video." />
+                  <button class="btn btn-outline" id="changeFolderBtn">Browse</button>
+                </div>
+              </div>
+              <div class="field-warn" style="margin-bottom:10px;">
+                <strong>OPSI PEMINDAIAN</strong> · Satu sesi upload hanya satu jenis file - Ganti mode lalu scan ulang untuk jenis lain.
+              </div>
+              <div class="tabs tabs-wide">
+                <button class="tab active" data-mode="foto">Foto</button>
+                <button class="tab" data-mode="video">Video</button>
+              </div>
+              <div class="toggle-row-grid">
+                <label class="toggle-switch-field">
+                  <span class="toggle-switch"><input type="checkbox" id="subfolderToggle" checked /><span class="toggle-slider"></span></span>
+                  Pindai subfolder
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="upload-grid-right">
+            <div class="panel">
+              <div class="panel-title">Preset</div>
+              <div class="preset-row">
+                <select id="presetSelect"><option value="">— pilih preset —</option></select>
+                <button class="btn btn-outline btn-sm" id="savePresetBtn">Simpan</button>
+                <button class="btn btn-danger-outline btn-sm" id="deletePresetBtn">Hapus</button>
+              </div>
+              <div class="preset-name-row" id="presetNameRow" style="display:none;">
+                <input type="text" id="presetNameInput" placeholder="Nama preset…" />
+                <button class="btn btn-primary btn-sm" id="presetNameConfirmBtn">OK</button>
+                <button class="btn btn-outline btn-sm" id="presetNameCancelBtn">Batal</button>
+              </div>
+            </div>
+            <div class="panel">
+              <div class="panel-title">Ringkasan Upload</div>
+              <div class="field">
+                <label>Deskripsi (Opsional)</label>
+                <textarea id="description" rows="3" placeholder="Ceritakan tentang konten kamu"></textarea>
+              </div>
+              <div class="summary-box summary-box-cyan">
+                <div class="summary-icon">↑</div>
+                <div>
+                  <div class="summary-value"><span id="filesReadyCount">0</span></div>
+                  <div class="summary-label">Akan di-upload · file</div>
+                </div>
+              </div>
+              <div class="summary-box">
+                <div class="summary-icon summary-icon-neutral">⏱</div>
+                <div>
+                  <div class="summary-title-sm">Estimasi Durasi</div>
+                  <div class="summary-label" id="scanMeta">Estimasi awal (~5 foto/detik + preflight)</div>
+                </div>
+              </div>
+              <button class="btn btn-primary btn-lg" id="startUploadBtn" style="width:100%; margin-top:14px;">↑ Mulai Upload</button>
+              <div class="action-row" style="margin-top:10px;">
+                <button class="btn btn-outline" id="pauseUploadBtn">Pause</button>
+                <button class="btn btn-outline" id="stopUploadBtn">Stop</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel preview-panel">
+          <div class="preview-panel-header">
+            <div class="panel-title" style="margin:0;">Preview Foto</div>
+            <label class="toggle-switch-field">
+              <span class="toggle-switch"><input type="checkbox" id="previewToggle" /><span class="toggle-slider"></span></span>
+              Tampilkan thumbnail
+            </label>
+          </div>
+          <div id="allContentBox" class="all-content-box">
+            Preview mati — nyalakan toggle "Tampilkan thumbnail" untuk lihat foto
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="progress-header">
+            <span id="progressStatusText">Menunggu…</span>
+          </div>
+          <div class="progress-bar-row">
+            <div class="progress-bar-track">
+              <div id="progressBarFill" class="progress-bar-fill" style="width:0%;"></div>
+            </div>
+            <div class="progress-bar-pct"><span id="progressRingPct">0</span>%</div>
+          </div>
+          <div class="progress-layout">
+            <div class="ps-row"><span class="ps-label">SELESAI</span><span id="psSelesai" class="ps-value">—</span></div>
+            <div class="ps-row"><span class="ps-label">UPLOAD</span><span id="psUpload" class="ps-value warn">—</span></div>
+            <div class="ps-row"><span class="ps-label">DUP</span><span id="psDup" class="ps-value">—</span></div>
+            <div class="ps-row"><span class="ps-label">GAGAL</span><span id="psGagal" class="ps-value danger">—</span></div>
+            <div class="ps-row"><span class="ps-label">WAKTU</span><span id="psWaktu" class="ps-value">—</span></div>
+            <div class="ps-row"><span class="ps-label">KECEPATAN</span><span id="psKecepatan" class="ps-value">—</span></div>
+            <div class="ps-row"><span class="ps-label">ETA</span><span id="psEta" class="ps-value warn">—</span></div>
+          </div>
+          <div id="logBox" class="log-box"></div>
+        </div>
+      </section>
+
+      <!-- TREE ANALYZER -->
+      <section id="page-tree" class="page">
+        <header class="page-header">
+          <h1>Analisa Event</h1>
+          <button class="btn btn-outline" id="treeHistoryBtn">Riwayat</button>
+        </header>
+        <div class="search-row">
+          <input type="text" placeholder="Cari event atau FotoTree…" id="treeSearchInput" />
+          <button class="btn btn-primary" id="treeSearchBtn">Cari</button>
+        </div>
+        <div class="tree-layout">
+          <div class="tree-list-panel" id="treeListPanel">
+            <div class="empty-hint">Ketik untuk mencari event,<br/>atau riwayat tampil di sini.</div>
+          </div>
+          <div class="tree-detail-panel" id="treeDetailPanel">
+            <div class="empty-hint">Pilih event di kiri<br/>untuk melihat detail</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ANALYTICS -->
+      <section id="page-analytics" class="page">
+        <header class="page-header">
+          <h1>Analisa Fotomu</h1>
+          <div id="analyticsAccountBadge" class="analytics-account-badge"></div>
+        </header>
+
+        <div class="analytics-top-row">
+          <div class="panel analytics-summary-panel">
+            <div class="panel-title">Ringkasan per tanggal</div>
+            <div class="field-row" style="align-items:flex-end;">
+              <div class="field grow" style="max-width:220px;">
+                <label>RENTANG</label>
+                <select id="analyticsRangeSelect">
+                  <option value="14">14 hari terakhir</option>
+                  <option value="30" selected>30 hari terakhir</option>
+                  <option value="60">60 hari terakhir</option>
+                  <option value="90">90 hari terakhir</option>
+                </select>
+              </div>
+              <button class="btn btn-primary" id="analyticsSummaryLoadBtn">Muat Ringkasan</button>
+              <span id="analyticsSummaryStatus" class="hint-text"></span>
+            </div>
+            <div id="analyticsSummaryGrid" class="date-tile-grid" style="margin-top:16px;"></div>
+          </div>
+
+          <div class="panel analytics-date-panel">
+            <div class="panel-title">Tanggal tertentu</div>
+            <div class="field-row" style="align-items:flex-end;">
+              <div class="field grow">
+                <label>TANGGAL</label>
+                <input type="date" id="analyticsDateInput" />
+              </div>
+              <button class="btn btn-primary" id="analyticsLoadBtn">Muat</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="analyticsStatsRow" class="card-grid" style="grid-template-columns: repeat(4, 1fr); display:none;"></div>
+
+        <div id="analyticsRoboyuRow" class="card-grid" style="grid-template-columns: repeat(4, 1fr); display:none;"></div>
+
+        <div class="panel">
+          <div id="analyticsLoadStatus" class="hint-text" style="margin-bottom:10px;"></div>
+          <div id="analyticsPhotoGrid" class="all-content-box" style="min-height:160px;">
+            Pilih tanggal lalu klik "Muat" untuk melihat foto kamu di tanggal itu.
+          </div>
+        </div>
+      </section>
+
+      <!-- ACCOUNTS -->
+      <section id="page-accounts" class="page">
+        <header class="page-header">
+          <h1>Accounts</h1>
+          <button class="btn btn-primary" id="addAccountBtn">+ Tambah akun</button>
+        </header>
+        <p class="hint-text" style="margin-bottom:16px;">Token tersimpan lokal — tak perlu login ulang tiap buka app.</p>
+        <div class="panel" style="padding:0;">
+          <div id="accountsList"></div>
+        </div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section id="page-settings" class="page">
+        <header class="page-header"><h1>Settings</h1></header>
+
+        <div class="panel">
+          <div class="panel-title-row">
+            <div class="panel-title">Lisensi</div>
+            <button class="btn btn-outline btn-sm" id="changeLicenseBtn">Update Lisensi</button>
+          </div>
+          <div id="licenseStatusBox" class="hint-text">Memeriksa status lisensi…</div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">Mode performa upload</div>
+          <p class="hint-text" style="margin-bottom:16px;">Device-mu terdeteksi <span id="cpuCoreCount">—</span> CPU core. Pilih mode — kecepatan akhir tetap ikut kecepatan internetmu.</p>
+          <div class="perf-grid">
+            <button class="perf-card" data-compress="2" data-upload="4">
+              <div class="perf-title">Hemat</div>
+              <div class="perf-sub">2 compress · 4 upload</div>
+              <div class="perf-desc">Internet lambat, laptop ringan, atau sering kena timeout.</div>
+            </button>
+            <button class="perf-card" data-compress="4" data-upload="8">
+              <div class="perf-title">Seimbang</div>
+              <div class="perf-sub">4 compress · 8 upload</div>
+              <div class="perf-desc">Aman untuk hampir semua koneksi. Pilihan default.</div>
+            </button>
+            <button class="perf-card active" data-compress="8" data-upload="16">
+              <div class="perf-title-row"><div class="perf-title">Ngebut</div><span class="badge">REKOMENDASI</span></div>
+              <div class="perf-sub">8 compress · 16 upload</div>
+              <div class="perf-desc">Internet kencang & CPU kuat. Cek report kalau timeout naik.</div>
+            </button>
+          </div>
+
+          <div class="lanjutan-block">
+            <div class="lanjutan-title">Lanjutan — atur manual</div>
+            <div class="field-row">
+              <div class="field grow">
+                <label>COMPRESS WORKERS (maks efektif ≈ <span id="maxCoreLabel">8</span> core)</label>
+                <input type="text" id="compressWorkers" value="8" />
+              </div>
+              <div class="field grow">
+                <label>UPLOAD WORKERS</label>
+                <input type="text" id="uploadWorkers" value="16" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field grow">
+                <label>KUALITAS JPEG (1-100)</label>
+                <input type="text" id="compressQuality" value="82" />
+              </div>
+              <div class="field grow">
+                <label>SISI TERPANJANG MAKS (PX)</label>
+                <input type="text" id="maxDimension" value="2500" />
+              </div>
+            </div>
+            <div style="text-align:right;">
+              <button class="btn btn-primary" id="savePerfBtn">Simpan manual</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel" style="display:none;">
+          <div class="panel-title">Perilaku</div>
+          <div class="field checkbox-field">
+            <input type="checkbox" id="autoRetry" checked />
+            <label for="autoRetry">Auto-retry file yang gagal di akhir batch</label>
+          </div>
+          <div class="field" style="max-width:220px;">
+            <label>JUMLAH PERCOBAAN ULANG</label>
+            <input type="text" id="retryCount" value="40" />
+          </div>
+        </div>
+
+        <div class="panel" style="display:none;">
+          <div class="panel-title">Data lokal</div>
+          <p class="hint-text">Sesi login & riwayat disimpan di:</p>
+          <p class="hint-text" id="localDataPath">—</p>
+        </div>
+
+        <div class="panel" style="display:none;">
+          <div class="panel-title">Koneksi FotoYu</div>
+          <div class="field">
+            <label>AUTH TOKEN (Bearer)</label>
+            <input type="password" placeholder="Tempel token dari Authorization: Bearer ..." id="apiToken" />
+          </div>
+          <div class="field">
+            <label>CURRENCY ID</label>
+            <input type="text" placeholder="mis. MR9Xdjv70WpeODE8DEPLAyb8xVBQzq31" id="currencyId" />
+          </div>
+          <p class="hint-text">
+            Field ini otomatis terisi setelah kamu <strong>Login akun</strong> di halaman Upload.
+            Bisa juga diisi manual kalau perlu (misal token kedaluwarsa dan mau tempel ulang dari DevTools).
+          </p>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">Butuh bantuan?</div>
+          <p class="hint-text" style="margin-bottom:12px;">Lihat panduan lengkap cara menggunakan semua fitur aplikasi ini.</p>
+          <button class="btn btn-outline" id="openGuideFromSettingsBtn">📖 Buka Panduan Lengkap</button>
+        </div>
+      </section>
+
+      <!-- GUIDE -->
+      <section id="page-guide" class="page">
+        <header class="page-header">
+          <div>
+            <h1>Panduan</h1>
+            <div class="page-sub">Cara pakai lengkap semua fitur Picdrop Upload Assistant</div>
+          </div>
+        </header>
+
+        <div class="panel">
+          <div class="panel-title">1. Upload — mengunggah foto/video ke FotoYu</div>
+          <img src="assets/guide/guide-upload-1.png" alt="Screenshot halaman Upload — Event, Harga, Folder sumber, dan Preset" class="guide-illustration" />
+          <img src="assets/guide/guide-upload-2.png" alt="Screenshot halaman Upload — Preview Foto dan status progress" class="guide-illustration" />
+          <p class="hint-text">Halaman utama untuk mengirim karya ke FotoYu. Alurnya:</p>
+          <ol class="guide-list">
+            <li><strong>Cari FotoTree</strong> — ketik nama event di kolom "Cari FotoTree" dan pilih dari saran yang muncul (data live dari FotoYu). Wajib dipilih agar foto masuk ke event yang benar.</li>
+            <li><strong>Harga per foto</strong> — atur harga jual dalam Rupiah untuk seluruh batch ini.</li>
+            <li><strong>Tanggal & waktu</strong> — dibiarkan otomatis (diambil dari data EXIF tiap foto) kecuali kamu centang "Tanggal custom" untuk memakai satu tanggal/waktu yang sama untuk semua foto di batch ini.</li>
+            <li><strong>Folder sumber</strong> — klik "Browse" untuk pilih folder berisi foto/video. Nyalakan "Pindai subfolder" kalau foto tersebar di banyak folder di dalamnya.</li>
+            <li><strong>Foto vs Video</strong> — satu sesi upload hanya memproses satu jenis file. Pilih tab yang sesuai sebelum scan folder.</li>
+            <li><strong>Preset</strong> — kalau sering upload dengan pengaturan yang sama (harga, dsb), simpan sebagai preset supaya tidak perlu isi ulang tiap kali.</li>
+            <li><strong>Mulai Upload</strong> — klik tombol hijau untuk memulai. Bisa di-<strong>Pause</strong> atau <strong>Stop</strong> kapan saja selama proses berjalan.</li>
+            <li><strong>Auto-retry</strong> — file yang gagal di percobaan pertama akan dicoba ulang otomatis di latar belakang (sampai puluhan kali dengan jeda bertahap) sebelum benar-benar dianggap gagal — jadi gangguan internet sesaat biasanya sembuh sendiri tanpa perlu upload manual ulang.</li>
+          </ol>
+          <p class="hint-text">Progress, kecepatan, dan status tiap file (selesai/duplikat/gagal) ditampilkan real-time di bagian bawah halaman.</p>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">2. Dashboard — ringkasan aktivitas</div>
+          <img src="assets/guide/guide-dashboard.png" alt="Screenshot halaman Dashboard" class="guide-illustration" />
+          <p class="hint-text">Menampilkan gambaran umum aktivitas upload kamu:</p>
+          <ul class="guide-list">
+            <li><strong>Total Uploads Bulan Ini</strong>, <strong>Batch Selesai</strong>, dan <strong>Duplikat Dilewati</strong> — angka ringkas di kartu atas.</li>
+            <li><strong>Upload 30 Hari Terakhir</strong> — grafik tren upload harian.</li>
+            <li><strong>Batch Terbaru</strong> — daftar batch upload paling akhir yang kamu jalankan.</li>
+            <li><strong>Event Terpopuler</strong> — klik tombol "Muat" untuk melihat event/FotoTree mana yang paling laris berdasarkan data penjualan terbaru.</li>
+            <li><strong>Kecepatan Rata-rata</strong> — gauge kecepatan upload rata-rata dari seluruh batch, dalam MB/s.</li>
+          </ul>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">3. Analisa Event — analisa satu FotoTree/event</div>
+          <img src="assets/guide/guide-tree.png" alt="Screenshot halaman Analisa Event" class="guide-illustration" />
+          <p class="hint-text">Untuk melihat performa satu event secara mendalam:</p>
+          <ol class="guide-list">
+            <li>Ketik nama event di kolom pencarian dan klik <strong>Cari</strong>, atau buka <strong>Riwayat</strong> untuk event yang pernah dianalisa sebelumnya.</li>
+            <li>Pilih event dari daftar hasil pencarian di panel kiri.</li>
+            <li>Detail event, leaderboard penjual, dan galeri foto per penjual akan tampil di panel kanan.</li>
+            <li>Hasil analisa bisa diekspor ke CSV untuk diolah lebih lanjut (misalnya di Excel).</li>
+          </ol>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">4. Analisa Fotomu — riwayat foto milik kamu sendiri</div>
+          <img src="assets/guide/guide-analytics.png" alt="Screenshot halaman Analisa Fotomu" class="guide-illustration" />
+          <p class="hint-text">Untuk melihat foto-foto yang sudah kamu upload, per tanggal:</p>
+          <ul class="guide-list">
+            <li><strong>Ringkasan per tanggal</strong> — pilih rentang (14/30/60/90 hari terakhir) lalu klik "Muat Ringkasan" untuk melihat kotak-kotak tanggal mana saja yang ada aktivitas upload.</li>
+            <li><strong>Tanggal tertentu</strong> — atau langsung pilih satu tanggal spesifik dan klik "Muat" untuk melihat detail foto di tanggal itu (total, tersedia, terjual, dsb) beserta galerinya.</li>
+            <li>Klik salah satu foto di galeri untuk melihat detail lengkapnya (termasuk kapan foto itu diambil, berdasarkan EXIF).</li>
+          </ul>
+          <p class="hint-text">Kalau foto yang baru saja diupload belum muncul, coba tunggu sebentar lalu klik "Muat" ulang — data di server FotoYu kadang butuh beberapa saat untuk terindeks sepenuhnya.</p>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">5. Accounts — kelola akun FotoYu</div>
+          <img src="assets/guide/guide-accounts.png" alt="Screenshot halaman Accounts" class="guide-illustration" />
+          <p class="hint-text">
+            Picdrop mendukung banyak akun FotoYu sekaligus. Klik <strong>+ Tambah akun</strong> untuk login akun baru —
+            token disimpan terenkripsi secara lokal di komputer kamu (memakai penyimpanan aman bawaan sistem operasi),
+            jadi tidak perlu login ulang setiap kali membuka aplikasi. Akun yang sedang aktif ditampilkan di pojok kiri
+            bawah sidebar.
+          </p>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">6. Settings — pengaturan performa & lisensi</div>
+          <img src="assets/guide/guide-settings.png" alt="Screenshot halaman Settings" class="guide-illustration" />
+          <ul class="guide-list">
+            <li><strong>Lisensi</strong> — menampilkan status lisensi kamu (paket dan masa berlaku).</li>
+            <li><strong>Mode performa upload</strong> — pilih salah satu dari tiga preset (Hemat / Seimbang / Ngebut) sesuai kekuatan internet dan komputer kamu. Semakin tinggi angka "compress" dan "upload workers", semakin cepat prosesnya — tapi juga makin berat untuk CPU dan koneksi internet. Kalau sering timeout, turunkan ke mode yang lebih hemat.</li>
+            <li><strong>Lanjutan — atur manual</strong> — untuk pengguna yang ingin mengatur sendiri jumlah worker, kualitas kompresi JPEG, dan ukuran maksimal foto, tanpa terpaku ke tiga preset di atas.</li>
+          </ul>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">Tips &amp; hal penting lainnya</div>
+          <ul class="guide-list">
+            <li><strong>Update aplikasi</strong> — Picdrop otomatis cek versi terbaru setiap dibuka dan mengunduhnya diam-diam di latar belakang. Setelah selesai, muncul satu popup dengan pilihan "Install Sekarang" atau "Nanti Saja".</li>
+            <li><strong>Nomor versi</strong> aplikasi yang sedang kamu pakai selalu terlihat di pojok kiri bawah sidebar.</li>
+            <li><strong>Keamanan layar</strong> — jendela aplikasi ini tidak akan muncul di hasil screenshot atau screen-recording (Snipping Tool, OBS, share layar Zoom/Meet, dsb) sebagai perlindungan tambahan untuk konten kamu.</li>
+            <li><strong>Duplikat</strong> — Picdrop mendeteksi foto yang sama persis dan otomatis melewatinya (tidak upload ganda), baik untuk foto yang diupload lewat aplikasi ini maupun lewat web resmi FotoYu.</li>
+          </ul>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>

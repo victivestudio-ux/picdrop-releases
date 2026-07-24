@@ -1,0 +1,25 @@
+<svg viewBox="0 0 680 180" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ilustrasi kelola beberapa akun FotoYu">
+  <rect x="0" y="0" width="680" height="180" fill="#f4f6f9" rx="12"/>
+  <g>
+    <rect x="60" y="45" width="240" height="46" rx="8" fill="#ffffff" stroke="#10b981" stroke-width="1.5"/>
+    <circle cx="85" cy="68" r="14" fill="#d1fae5"/>
+    <text x="85" y="73" text-anchor="middle" font-family="Arial, sans-serif" font-size="12" font-weight="bold" fill="#065f46">A</text>
+    <rect x="108" y="60" width="90" height="8" rx="2" fill="#1f2937" opacity="0.7"/>
+    <rect x="108" y="72" width="60" height="7" rx="2" fill="#10b981" opacity="0.6"/>
+    <circle cx="278" cy="68" r="4" fill="#10b981"/>
+
+    <rect x="60" y="98" width="240" height="46" rx="8" fill="#ffffff" stroke="#e3e7ee"/>
+    <circle cx="85" cy="121" r="14" fill="#fde9c8"/>
+    <text x="85" y="126" text-anchor="middle" font-family="Arial, sans-serif" font-size="12" font-weight="bold" fill="#92400e">B</text>
+    <rect x="108" y="113" width="90" height="8" rx="2" fill="#1f2937" opacity="0.4"/>
+    <rect x="108" y="125" width="60" height="7" rx="2" fill="#9ca3af" opacity="0.6"/>
+  </g>
+  <g>
+    <rect x="380" y="55" width="230" height="90" rx="10" fill="#ffffff" stroke="#e3e7ee"/>
+    <rect x="465" y="70" width="60" height="45" rx="6" fill="#f4f6f9"/>
+    <rect x="475" y="85" width="40" height="26" rx="4" fill="none" stroke="#10b981" stroke-width="2.5"/>
+    <path d="M482 85 L482 76 Q482 68 495 68 Q508 68 508 76 L508 85" fill="none" stroke="#10b981" stroke-width="2.5"/>
+    <circle cx="495" cy="97" r="3" fill="#10b981"/>
+    <text x="495" y="132" text-anchor="middle" font-family="Arial, sans-serif" font-size="10" fill="#6b7280">Token tersimpan aman</text>
+  </g>
+</svg>
