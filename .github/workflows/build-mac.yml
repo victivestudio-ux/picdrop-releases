@@ -32,10 +32,14 @@ jobs:
       - name: Install dependency
         run: npm install
 
-      - name: Build dan publish ke GitHub Releases
+      - name: Build dan publish ke GitHub Releases (arm64 + x64)
         run: npx electron-builder --mac --publish always
         env:
           # GH_TOKEN diambil dari GitHub Secrets repo ini (Settings ->
           # Secrets and variables -> Actions -> New repository secret).
           # Pakai token yang SAMA dengan yang dipakai untuk publish Windows.
+          #
+          # electron-builder otomatis mengunduh binary native (sharp) yang
+          # sesuai untuk arm64 DAN x64 karena package.json sekarang minta
+          # kedua arsitektur sekaligus (lihat "mac".target di package.json).
           GH_TOKEN: ${{ secrets.GH_TOKEN }}

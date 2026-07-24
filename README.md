@@ -1,4 +1,3 @@
-HEAD
 # PhotoDash
 
 Kerangka aplikasi desktop (Electron) bergaya VeloDash untuk batch-upload foto:
@@ -88,4 +87,3 @@ Kerangka ini sengaja tidak menyertakan integrasi ke marketplace foto tertentu
 secara langsung, karena endpoint privat/internal marketplace pihak ketiga
 biasanya tidak didokumentasikan untuk publik. Sambungkan ke API yang memang
 kamu punya akses resmi untuk memakainya.
-
