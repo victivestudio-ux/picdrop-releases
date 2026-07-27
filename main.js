@@ -5,10 +5,59 @@ const os = require('os');
 const crypto = require('crypto');
 const sharp = require('sharp');
 const exifr = require('exifr');
+const ffmpeg = require('fluent-ffmpeg');
+const ffprobeStatic = require('ffprobe-static');
+const ffmpegStatic = require('ffmpeg-static');
+// ffprobe-static's own .path always points inside node_modules as laid out
+// on disk during development. Once electron-builder packages the app, that
+// whole tree gets archived into app.asar — but a native binary can't be
+// executed directly from inside an asar archive, which is exactly why
+// package.json's "asarUnpack" tells electron-builder to keep this one
+// folder as real files on disk instead (at the same relative path, just
+// under "app.asar.unpacked" rather than "app.asar"). ffprobe-static has no
+// idea that unpacking happened, so its reported path still says ".asar" and
+// points at a file that no longer physically exists there — this silently
+// made every ffprobe call fail once packaged, even though it worked fine
+// under plain "npm start". Rewriting the path to use the unpacked folder
+// (only when actually running from inside an asar) fixes that mismatch.
+// ffmpeg-static's default export (a plain path string) needs the exact
+// same fix for the exact same reason.
+const ffprobePath = ffprobeStatic.path.replace('app.asar', 'app.asar.unpacked');
+const ffmpegPath = ffmpegStatic.replace('app.asar', 'app.asar.unpacked');
+ffmpeg.setFfprobePath(ffprobePath);
+ffmpeg.setFfmpegPath(ffmpegPath);
 const { autoUpdater } = require('electron-updater');
 
 const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.heic', '.tif', '.tiff']);
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.avi', '.mkv']);
+const MIME_BY_VIDEO_EXT = {
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.avi': 'video/x-msvideo',
+  '.mkv': 'video/x-matroska',
+};
+
+// FotoYu's /creations/videos/link endpoint rejects videos whose width,
+// height, size, or duration exceed some server-side maximum ("lte" errors
+// in their response) — but doesn't tell us what those maximums actually
+// are. These are reasonable guessed limits (1080p, 60 seconds) to compress
+// down to as a starting point; may need adjusting if uploads still get
+// rejected as too large after this.
+// FotoYu's /creations/videos/link endpoint rejects videos whose width,
+// height, size, or duration exceed some server-side maximum ("lte" errors
+// in their response) — but doesn't tell us what those maximums actually
+// are. Started at 1080p but a portrait/vertical video (tall height) still
+// got rejected with height:"lte" even after scaling down to 1080 on its
+// long side, so this is now more conservative (720p) as a next guess; may
+// still need adjusting further if uploads keep getting rejected as too
+// large.
+const VIDEO_MAX_DIMENSION = 720; // longest side, in pixels
+// User reported FotoYu's actual duration limit is 30 seconds (not confirmed
+// via their docs, but based on their own knowledge of the platform) —
+// lowered from the earlier 60s guess after C2360.MP4/C2359.MP4 both got
+// rejected with duration:"lte" even at 60s.
+const VIDEO_MAX_DURATION_SEC = 30;
+const VIDEO_TARGET_BITRATE_KBPS = 2500; // lowered to match the smaller resolution
 
 let mainWindow;
 let lastCpuInfo = os.cpus();
@@ -329,6 +378,21 @@ const SESSION_FILE = path.join(app.getPath('userData'), 'sessions.json');
 const { isValidKeyFormat, parseKey, getMachineId } = require('./license.js');
 const { readLicenseBackup, writeLicenseBackup } = require('./winRegistry.js');
 const LICENSE_FILE = path.join(app.getPath('userData'), 'license.json');
+
+// Temporary debug logging for troubleshooting FotoYu's "invalid format"
+// video registration error — writes the exact request body Picdrop sends
+// to /gs/v4/creations for video uploads, so it can be diffed against a
+// known-good body captured from FotoYu's own web uploader. Safe to leave
+// in permanently (append-only, tiny payloads, no PII beyond what's already
+// sent to FotoYu itself) but intended to be removed once this bug is
+// resolved.
+const VIDEO_DEBUG_LOG_FILE = path.join(app.getPath('userData'), 'video-debug-log.txt');
+function logVideoDebug(label, data) {
+  try {
+    const line = `\n[${new Date().toISOString()}] ${label}\n${JSON.stringify(data, null, 2)}\n`;
+    fs.appendFileSync(VIDEO_DEBUG_LOG_FILE, line, 'utf-8');
+  } catch (e) { /* best-effort - never let logging itself break the upload */ }
+}
 
 function readLicenseFile() {
   try {
@@ -800,7 +864,15 @@ async function fotoyuRequest(pathname, method, token, body) {
   let json;
   try { json = JSON.parse(text); } catch (e) { json = { raw: text }; }
   if (!res.ok) {
-    throw new Error(`FotoYu API ${pathname} -> ${res.status}: ${text.slice(0, 300)}`);
+    const err = new Error(`FotoYu API ${pathname} -> ${res.status}: ${text.slice(0, 300)}`);
+    // FotoYu returns duplicate uploads as an HTTP 409 with
+    // {"message":"Conflict","detail":{"content":"duplicate records"}} -
+    // this is a completely different response shape from the 200-OK-with-
+    // an-error-field pattern the /link endpoints use, so it needs its own
+    // check here rather than relying solely on the isDuplicate flags set
+    // after getFotoyuUploadLink / getFotoyuVideoUploadLink return.
+    err.isDuplicate = res.status === 409 && /duplicate/i.test(text);
+    throw err;
   }
   return json;
 }
@@ -828,15 +900,49 @@ async function getFotoyuUploadLink(token, meta) {
   return link; // { original_link, upload_key, signature }
 }
 
-async function putToFotoyuStorage(presignedUrl, filePath, width, height) {
+// Video uses a COMPLETELY separate endpoint and payload shape from photos —
+// confirmed by inspecting FotoYu's own web uploader's network traffic.
+// Notably: the extension field must be the literal string "zip" (not the
+// video's real extension like "mp4"), width/height/size are required (not
+// optional like we initially assumed), and there's an extra "duration"
+// field (in milliseconds) and a "series" object with total_size.
+async function getFotoyuVideoUploadLink(token, meta) {
+  // meta: { height, width, size, durationMs, signature }
+  const body = {
+    video: {
+      extension: 'zip',
+      height: meta.height,
+      width: meta.width,
+      size: meta.size,
+      duration: meta.durationMs,
+    },
+    series: { total_size: meta.size },
+    signature: meta.signature,
+  };
+  const json = await fotoyuRequest('/gs/v3/creations/videos/link', 'POST', token, body);
+  if (!json.result || !json.result.video_link) {
+    throw new Error('FotoYu /creations/videos/link returned no video_link');
+  }
+  if (json.result.error) {
+    const err = new Error(json.result.error);
+    err.isDuplicate = /duplicate/i.test(json.result.error);
+    throw err;
+  }
+  return json.result; // { video_link, token }
+}
+
+async function putToFotoyuStorage(presignedUrl, filePath, width, height, contentType) {
   const buffer = fs.readFileSync(filePath);
+  const headers = { 'Content-Type': contentType || 'image/jpeg' };
+  // Only send image dimension metadata when we actually have it - for
+  // video files (compressFile skips them, no width/height available) we
+  // deliberately omit these headers rather than sending "undefined" as a
+  // string, matching how FotoYu's own web uploader behaves for video.
+  if (width != null) headers['x-amz-meta-imagewidth'] = String(width);
+  if (height != null) headers['x-amz-meta-imageheight'] = String(height);
   const res = await fetch(presignedUrl, {
     method: 'PUT',
-    headers: {
-      'Content-Type': 'image/jpeg',
-      'x-amz-meta-imageheight': String(height),
-      'x-amz-meta-imagewidth': String(width),
-    },
+    headers,
     body: buffer,
   });
   if (!res.ok) {
@@ -870,6 +976,41 @@ function buildFotoyuCreationsBody(config, item) {
     unix_original_at: Math.floor(new Date(item.originalAt).getTime() / 1000),
   };
 }
+
+// Video's /gs/v4/creations body is structurally different from photos —
+// flat fields instead of a `contents` array, no `upload_key`, and extra
+// fields (`exif` duration string, `is_parent`, `series_id`) that photos
+// don't have. Confirmed from FotoYu's own web uploader's network traffic.
+function buildFotoyuVideoCreationsBody(config, item) {
+  // CONFIRMED CORRECT via DevTools capture of a real successful upload
+  // through FotoYu's own web uploader hitting the RIGHT endpoint
+  // (POST /gs/v2/creations/videos — see getFotoyuVideoRegisterEndpoint
+  // usage in uploadStep). All the earlier confusion (400 "invalid
+  // format"/"invalid path", 500 Internal Server Error) came from sending
+  // this exact same flat body shape to the WRONG endpoint
+  // (/gs/v4/creations, which is photo-only) — the body shape itself was
+  // right from the very first attempt.
+  return {
+    resend: true,
+    title: item.title,
+    description: config.description || '',
+    content: item.originalLink, // full presigned URL incl. query params - do NOT strip
+    currency_id: config.currencyId,
+    exif: JSON.stringify({ duration: item.durationMs }),
+    height: item.height,
+    is_parent: true,
+    location: config.fototreeLocation ? JSON.stringify(config.fototreeLocation) : '',
+    nickname: '',
+    original_at: item.originalAt,
+    price: parseInt(config.basePrice, 10) || 0,
+    series_id: crypto.randomUUID(),
+    signature: item.signature,
+    size: item.size,
+    tag_ids: config.tagIds || [],
+    unix_original_at: Math.floor(new Date(item.originalAt).getTime() / 1000),
+    width: item.width,
+  };
+}
 // ---- End FotoYu API integration ----
 
 let uploadCancelled = false;
@@ -884,10 +1025,119 @@ ipcMain.handle('upload-control', async (event, action) => {
 
 const IMAGE_EXTS_FOR_COMPRESS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff']);
 
+// Reads width, height, and duration (in milliseconds, matching what FotoYu's
+// own API expects — confirmed via their web uploader's network traffic)
+// from a video file using ffprobe. Returns { error: '<message>' } if the
+// file can't be probed, instead of just null - so uploadStep can surface
+// the ACTUAL failure reason (wrong ffprobe path, corrupt file, permission
+// issue, etc.) instead of one generic unhelpful message for every case.
+function getVideoMetadata(filePath) {
+  return new Promise((resolve) => {
+    ffmpeg.ffprobe(filePath, (err, data) => {
+      if (err) { resolve({ error: String(err.message || err) }); return; }
+      const videoStream = (data.streams || []).find((s) => s.codec_type === 'video');
+      const durationSec = (data.format && data.format.duration) || (videoStream && videoStream.duration);
+      if (!videoStream) { resolve({ error: 'File tidak punya video stream (mungkin audio-only atau corrupt)' }); return; }
+      if (!durationSec) { resolve({ error: 'ffprobe tidak menemukan durasi video di metadata file ini' }); return; }
+      resolve({
+        width: videoStream.width,
+        height: videoStream.height,
+        durationMs: Math.round(parseFloat(durationSec) * 1000),
+      });
+    });
+  });
+}
+
+// Re-encodes a video down to VIDEO_MAX_DIMENSION on its longest side, caps
+// its duration at VIDEO_MAX_DURATION_SEC (trims from the start, doesn't
+// speed it up), and re-encodes at a moderate bitrate — FotoYu rejects
+// videos whose width/height/size/duration exceed some undocumented
+// server-side maximum ("lte" validation errors), so this brings large
+// phone/camera videos down to a size that has a much better chance of
+// clearing those limits, mirroring what compressFile already does for
+// oversized photos via sharp.
+function compressVideo(inputPath, outputPath, meta) {
+  return new Promise((resolve, reject) => {
+    const scaleFilter = meta.width >= meta.height
+      ? `scale='min(${VIDEO_MAX_DIMENSION},iw)':-2`
+      : `scale=-2:'min(${VIDEO_MAX_DIMENSION},ih)'`;
+    const durationSec = Math.min(meta.durationMs / 1000, VIDEO_MAX_DURATION_SEC);
+
+    ffmpeg(inputPath)
+      .videoFilters(scaleFilter)
+      .duration(durationSec)
+      .videoBitrate(VIDEO_TARGET_BITRATE_KBPS)
+      .outputOptions(['-preset', 'fast', '-movflags', '+faststart'])
+      .noAudio() // FotoYu's own web preview strips/ignores audio for the gift-shop video product — dropping it here also helps keep size down
+      .output(outputPath)
+      .on('end', () => resolve())
+      .on('error', (err) => reject(err))
+      .run();
+  });
+}
+
 async function compressFile(file, cacheDir, opts) {
   const ext = path.extname(file.path).toLowerCase();
+
+  if (VIDEO_EXTENSIONS.has(ext)) {
+    // First read the ORIGINAL file's metadata just to know its dimensions
+    // (needed to decide the scale filter direction) and whether it's
+    // even readable at all.
+    const originalMeta = await getVideoMetadata(file.path);
+    if (originalMeta.error) {
+      return {
+        path: file.path, name: file.name, originalSize: file.size, compressedSize: file.size,
+        width: null, height: null, skipped: true, unreadable: true,
+        error: `ffprobe: ${originalMeta.error}`,
+      };
+    }
+
+    // FotoYu's /creations/videos/link endpoint rejects videos whose width,
+    // height, size, or duration exceed some undocumented server-side
+    // maximum. Re-encode down to VIDEO_MAX_DIMENSION/VIDEO_MAX_DURATION_SEC
+    // to have a realistic chance of clearing those limits, mirroring what
+    // this function already does for oversized photos via sharp.
+    const outPath = path.join(cacheDir, file.name.replace(/\.[^.]+$/, '') + '.mp4');
+    try {
+      await compressVideo(file.path, outPath, originalMeta);
+    } catch (e) {
+      // Compression itself failed (unsupported codec, ffmpeg crash, etc) -
+      // fall back to the untouched original rather than losing the file
+      // entirely, using the metadata we already have.
+      return {
+        path: file.path, name: file.name, originalSize: file.size, compressedSize: file.size,
+        width: originalMeta.width, height: originalMeta.height, durationMs: originalMeta.durationMs,
+        skipped: true, error: `Kompresi video gagal, upload file asli: ${String(e.message || e)}`,
+      };
+    }
+
+    // Re-probe the COMPRESSED output, not the original — its real
+    // width/height/duration/size are what we actually upload, and are
+    // what must be reported to FotoYu's API.
+    const compressedMeta = await getVideoMetadata(outPath);
+    const compressedStat = fs.statSync(outPath);
+    if (compressedMeta.error) {
+      // Compression produced a file ffprobe itself can't read back -
+      // something went wrong; fall back to the original rather than
+      // uploading a possibly-broken re-encode.
+      try { fs.unlinkSync(outPath); } catch (e) { /* best effort */ }
+      return {
+        path: file.path, name: file.name, originalSize: file.size, compressedSize: file.size,
+        width: originalMeta.width, height: originalMeta.height, durationMs: originalMeta.durationMs,
+        skipped: true, error: `Hasil kompresi video tidak valid, upload file asli: ${compressedMeta.error}`,
+      };
+    }
+
+    return {
+      path: outPath, name: file.name.replace(/\.[^.]+$/, '') + '.mp4',
+      originalSize: file.size, compressedSize: compressedStat.size,
+      width: compressedMeta.width, height: compressedMeta.height, durationMs: compressedMeta.durationMs,
+      skipped: false,
+    };
+  }
+
   if (!IMAGE_EXTS_FOR_COMPRESS.has(ext)) {
-    // Video or unsupported format for sharp - pass through untouched.
+    // Some other unsupported format for sharp - pass through untouched.
     return { path: file.path, name: file.name, originalSize: file.size, compressedSize: file.size, skipped: true };
   }
   const outPath = path.join(cacheDir, file.name.replace(/\.[^.]+$/, '') + '.jpg');
@@ -1088,21 +1338,129 @@ ipcMain.handle('start-upload', async (event, { files, config }) => {
     if (uploadCancelled) return { outcome: 'cancelled' };
 
     if (compressed.unreadable) {
-      return { outcome: 'failed', error: `Tidak bisa dibaca sebagai gambar: ${compressed.error}` };
+      return { outcome: 'failed', error: `Tidak bisa dibaca: ${compressed.error}` };
+    }
+
+    const fileExt = path.extname(file.path).toLowerCase();
+    const isVideo = VIDEO_EXTENSIONS.has(fileExt);
+
+    // IMPORTANT: for PHOTOS, signature must be computed from the ORIGINAL
+    // file (see below) because FotoYu's own web uploader never re-encodes
+    // photos client-side — the file it hashes IS the original.
+    //
+    // VIDEO IS DIFFERENT: Picdrop actually re-encodes/compresses video
+    // (resize, trim, strip audio — see compressVideo()) before uploading,
+    // so the bytes we PUT to S3 are NOT the same as the original file on
+    // disk. FotoYu appears to validate `signature` against the actual
+    // uploaded bytes (not just use it for duplicate detection) — using the
+    // original file's hash for video was producing a signature that didn't
+    // match what we actually PUT to S3, which is the likely cause of the
+    // persistent "invalid format" error at the /gs/v4/creations step even
+    // though the same body worked when copy-pasted manually. Compute the
+    // video signature from the COMPRESSED file (what's actually uploaded)
+    // instead.
+    const signature = isVideo ? md5OfFile(compressed.path) : md5OfFile(file.path);
+
+    // Determine the "taken at" timestamp: use the user's manual date/time
+    // if they enabled "Tanggal custom", otherwise read it from this
+    // specific file's own EXIF data (photos) — video has no photo EXIF, so
+    // getPhotoOriginalDate's built-in fallback to the file's mtime kicks
+    // in automatically for video too.
+    let originalDate;
+    if (config.customDate && config.uploadDate) {
+      const timePart = config.uploadTime || '00:00';
+      originalDate = new Date(`${config.uploadDate}T${timePart}:00`);
+    } else {
+      originalDate = await getPhotoOriginalDate(file.path);
     }
 
     try {
-      // IMPORTANT: signature must be computed from the ORIGINAL file, not
-      // our compressed/re-encoded copy. FotoYu's duplicate detection keys
-      // off this signature — if we hash our own resized/re-compressed JPEG,
-      // the hash will never match what their official web uploader computes
-      // from the untouched original file, so the same photo uploaded both
-      // ways silently gets treated as two different files (no duplicate
-      // warning either direction). Hashing the original makes our signature
-      // match what the web uploader would produce for the same source file.
-      const signature = md5OfFile(file.path);
-      const extension = 'jpeg';
+      if (isVideo) {
+        // Video uses an entirely separate endpoint + payload shape from
+        // photos (confirmed via FotoYu's own web uploader's network
+        // traffic) — NOT just a variant of the photo flow. See
+        // getFotoyuVideoUploadLink / buildFotoyuVideoCreationsBody for
+        // the specifics (extension must literally be "zip", width/height/
+        // duration are all required, no upload_key, extra exif/is_parent/
+        // series_id fields, etc).
+        if (compressed.durationMs == null) {
+          return { outcome: 'failed', error: 'Tidak bisa membaca durasi video (metadata tidak lengkap)' };
+        }
 
+        // IMPORTANT: FotoYu's server always trims the uploaded video down to
+        // a fixed ~4-second highlight reel (sampling frames from the start,
+        // middle, and end) regardless of how long the source video is — the
+        // user confirmed this happens on their own official web uploader
+        // too, it's not something Picdrop needs to replicate client-side.
+        // Given that, "duration" in the videos/link request is very likely
+        // meant to describe THAT fixed output, not the source video we're
+        // sending — even short (~6s) videos were getting duration:"lte"
+        // rejected, which a source-length limit wouldn't explain. Trying a
+        // fixed 4000ms here instead of the real (possibly-trimmed) source
+        // duration.
+        const FOTOYU_PREVIEW_DURATION_MS = 4000;
+
+        const linkRequestBody = {
+          height: compressed.height,
+          width: compressed.width,
+          size: compressed.compressedSize,
+          durationMs: FOTOYU_PREVIEW_DURATION_MS,
+          signature,
+        };
+        logVideoDebug('videos/link REQUEST', linkRequestBody);
+        const link = await getFotoyuVideoUploadLink(config.token, linkRequestBody);
+        logVideoDebug('videos/link RESPONSE', link);
+
+        // CONFIRMED via S3's own error response: Content-Type here MUST be
+        // "application/zip". FotoYu's server bakes the Content-Type value
+        // into the presigned URL's AWS SigV4 signature when generating it
+        // (visible in the URL's X-Amz-SignedHeaders list, which includes
+        // "content-type") — sending any OTHER Content-Type than what they
+        // used to compute that signature makes S3 itself reject the PUT
+        // with 403 SignatureDoesNotMatch, before the request even reaches
+        // FotoYu's own backend. Confirmed by testing "video/mp4" here,
+        // which produced exactly that S3-level signature rejection.
+        // "application/zip" was correct all along — the earlier 500
+        // Internal Server Error at /gs/v4/creations (which motivated this
+        // detour) has a different root cause, still unresolved.
+        const contentType = 'application/zip';
+        const putResult = await putToFotoyuStorage(link.video_link, compressed.path, compressed.width, compressed.height, contentType);
+        logVideoDebug('S3 PUT result', { etag: putResult.etag, ourSignature: signature, match: putResult.etag === signature, contentType, fileSizeBytes: fs.statSync(compressed.path).size });
+
+        const creationsBody = buildFotoyuVideoCreationsBody(config, {
+          title: compressed.name,
+          originalLink: link.video_link,
+          uploadKey: link.token, // video's /videos/link response calls this "token" (photo's /link calls the equivalent "upload_key") — never sent before, first-attempted fix for {"content":"required"}/{"content":"invalid path"} errors
+          signature,
+          width: compressed.width,
+          height: compressed.height,
+          size: compressed.compressedSize,
+          durationMs: FOTOYU_PREVIEW_DURATION_MS,
+          originalAt: originalDate.toISOString(),
+        });
+        logVideoDebug('gs/v2/creations/videos REQUEST', creationsBody);
+
+        let regResult;
+        try {
+          // CONFIRMED via DevTools capture of FotoYu's own web uploader:
+          // video registration uses a COMPLETELY SEPARATE endpoint from
+          // photos — /gs/v2/creations/videos, not /gs/v4/creations. This
+          // was the actual root cause of every "invalid format"/"invalid
+          // path"/500 error across many earlier attempts: the body shape
+          // was correct from the start, it was just being sent to the
+          // wrong (photo-only) endpoint the whole time.
+          regResult = await fotoyuRequest('/gs/v2/creations/videos', 'POST', config.token, creationsBody);
+          logVideoDebug('gs/v2/creations/videos RESPONSE (success)', regResult);
+        } catch (creationsErr) {
+          logVideoDebug('gs/v2/creations/videos ERROR', { message: creationsErr.message, isDuplicate: creationsErr.isDuplicate });
+          throw creationsErr;
+        }
+        const outcome = regResult && regResult.message === 'OK' ? 'done' : 'failed';
+        return { outcome, error: outcome === 'failed' ? 'Server menolak (bukan pesan OK)' : null };
+      }
+
+      // ---- Photo flow (unchanged) ----
+      const extension = 'jpeg';
       const link = await getFotoyuUploadLink(config.token, {
         height: compressed.height,
         width: compressed.width,
@@ -1111,18 +1469,7 @@ ipcMain.handle('start-upload', async (event, { files, config }) => {
         signature,
       });
 
-      await putToFotoyuStorage(link.original_link, compressed.path, compressed.width, compressed.height);
-
-      // Determine the photo's "taken at" timestamp: use the user's manual
-      // date/time if they enabled "Tanggal custom", otherwise read it from
-      // this specific photo's own EXIF data (falls back to file mtime).
-      let originalDate;
-      if (config.customDate && config.uploadDate) {
-        const timePart = config.uploadTime || '00:00';
-        originalDate = new Date(`${config.uploadDate}T${timePart}:00`);
-      } else {
-        originalDate = await getPhotoOriginalDate(file.path);
-      }
+      await putToFotoyuStorage(link.original_link, compressed.path, compressed.width, compressed.height, 'image/jpeg');
 
       const creationsBody = buildFotoyuCreationsBody(config, {
         title: compressed.name,
@@ -1136,7 +1483,6 @@ ipcMain.handle('start-upload', async (event, { files, config }) => {
       });
 
       const regResult = await fotoyuRequest('/gs/v4/creations', 'POST', config.token, creationsBody);
-
       const outcome = regResult && regResult.message === 'OK' ? 'done' : 'failed';
       return { outcome, error: outcome === 'failed' ? 'Server menolak (bukan pesan OK)' : null };
     } catch (e) {
