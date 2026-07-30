@@ -20,6 +20,7 @@ const { execFileSync } = require('child_process');
 
 const REG_KEY = 'HKCU\\Software\\PicdropUploadAssistant';
 const REG_VALUE = 'LicenseData';
+const TRIAL_REG_VALUE = 'TrialUsed';
 
 function isWindows() {
   return process.platform === 'win32';
@@ -65,4 +66,39 @@ function writeLicenseBackup(data) {
   }
 }
 
-module.exports = { readLicenseBackup, writeLicenseBackup };
+// Separate, permanent marker for "this device has already activated a
+// trial license at least once". Deliberately kept in its OWN registry
+// value (not merged into LicenseData) so it survives even if the license
+// backup gets cleared/overwritten by a later real (non-trial) activation,
+// and survives license.json being deleted — the only way to reset it is
+// manually editing the registry, which a normal user/cleaner tool won't
+// stumble into by accident.
+function readTrialUsed() {
+  if (!isWindows()) return false;
+  try {
+    const out = execFileSync(
+      'reg',
+      ['query', REG_KEY, '/v', TRIAL_REG_VALUE],
+      { encoding: 'utf-8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    return /TrialUsed\s+REG_SZ\s+\S+/.test(out);
+  } catch (e) {
+    return false;
+  }
+}
+
+// Best-effort, one-way — once set there is no code path that clears it.
+function markTrialUsed() {
+  if (!isWindows()) return;
+  try {
+    execFileSync(
+      'reg',
+      ['add', REG_KEY, '/v', TRIAL_REG_VALUE, '/t', 'REG_SZ', '/d', String(Date.now()), '/f'],
+      { windowsHide: true, stdio: 'ignore' }
+    );
+  } catch (e) {
+    // Best-effort only.
+  }
+}
+
+module.exports = { readLicenseBackup, writeLicenseBackup, readTrialUsed, markTrialUsed };

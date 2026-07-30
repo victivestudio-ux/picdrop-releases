@@ -72,4 +72,25 @@ function getMachineId() {
   return crypto.createHash('sha256').update(raw).digest('hex').substring(0, 16);
 }
 
-module.exports = { generateKey, parseKey, isValidKeyFormat, getMachineId, PLANS };
+// Manually revoked keys — kodenya sendiri masih valid secara checksum
+// (jadi tetap dianggap "format benar"), tapi TIDAK BOLEH bisa diaktivasi
+// lagi sama sekali di device manapun. Dipakai untuk kode yang sudah
+// disebar/bocor tapi mau ditutup aksesnya, terlepas dari histori
+// aktivasi trial per-device. Tambahkan key baru ke sini kapan saja (harus
+// format PICDROP-XXXX-XXXX-P-XXXX, huruf besar semua).
+const REVOKED_KEYS = new Set([
+  'PICDROP-EEA6-F7FA-T-77E0',
+  'PICDROP-2594-5062-T-4E73',
+  'PICDROP-FE5C-F17C-T-C5C1',
+  'PICDROP-5685-DFE4-T-67C5',
+  'PICDROP-AB8F-2A99-T-1953',
+  'PICDROP-CB5E-2740-T-071D',
+  'PICDROP-320E-3935-T-E863',
+  'PICDROP-67B6-2B33-T-AC69',
+]);
+
+function isRevokedKey(key) {
+  return REVOKED_KEYS.has(String(key || '').trim().toUpperCase());
+}
+
+module.exports = { generateKey, parseKey, isValidKeyFormat, isRevokedKey, getMachineId, PLANS };

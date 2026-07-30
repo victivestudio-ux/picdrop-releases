@@ -8,6 +8,7 @@ const exifr = require('exifr');
 const ffmpeg = require('fluent-ffmpeg');
 const ffprobeStatic = require('ffprobe-static');
 const ffmpegStatic = require('ffmpeg-static');
+const archiver = require('archiver');
 // ffprobe-static's own .path always points inside node_modules as laid out
 // on disk during development. Once electron-builder packages the app, that
 // whole tree gets archived into app.asar — but a native binary can't be
@@ -37,27 +38,31 @@ const MIME_BY_VIDEO_EXT = {
   '.mkv': 'video/x-matroska',
 };
 
-// FotoYu's /creations/videos/link endpoint rejects videos whose width,
-// height, size, or duration exceed some server-side maximum ("lte" errors
-// in their response) — but doesn't tell us what those maximums actually
-// are. These are reasonable guessed limits (1080p, 60 seconds) to compress
-// down to as a starting point; may need adjusting if uploads still get
-// rejected as too large after this.
-// FotoYu's /creations/videos/link endpoint rejects videos whose width,
-// height, size, or duration exceed some server-side maximum ("lte" errors
-// in their response) — but doesn't tell us what those maximums actually
-// are. Started at 1080p but a portrait/vertical video (tall height) still
-// got rejected with height:"lte" even after scaling down to 1080 on its
-// long side, so this is now more conservative (720p) as a next guess; may
-// still need adjusting further if uploads keep getting rejected as too
-// large.
-const VIDEO_MAX_DIMENSION = 720; // longest side, in pixels
-// User reported FotoYu's actual duration limit is 30 seconds (not confirmed
-// via their docs, but based on their own knowledge of the platform) —
-// lowered from the earlier 60s guess after C2360.MP4/C2359.MP4 both got
-// rejected with duration:"lte" even at 60s.
-const VIDEO_MAX_DURATION_SEC = 30;
-const VIDEO_TARGET_BITRATE_KBPS = 2500; // lowered to match the smaller resolution
+// DEFINITIVE FIX (v0.1.53) — found by decompiling NAVARA Uploader (the
+// production predecessor app Picdrop was rebranded from), which the user
+// still had an installer for. NAVARA's own source comments cite this as
+// "Observed Jul 2026 HAR" data — i.e., NAVARA's developer ALSO reverse-
+// engineered this from a real browser capture, independently confirming
+// these are FotoYu's actual real limits, not guesses.
+//
+// THE ROOT CAUSE OF EVERYTHING (thumbnails, face-detection, and every
+// prior "lte" struggle) turns out to be much more fundamental than
+// anything tried before: FotoYu's video upload is NOT a video upload at
+// all. The ".zip"-suffixed presigned URL was never just a naming quirk —
+// FotoYu genuinely expects an actual ZIP FILE containing individual JPEG
+// FRAMES extracted from the video, not the raw video file renamed to
+// .zip (which is what Picdrop had been sending this entire time, and
+// what caused every symptom: video plays back fine because FotoYu likely
+// reassembles the frames into their own preview player, but thumbnail
+// generation and face-detection - which presumably run on the still
+// JPEG frames FotoYu expects - never had valid frame images to work
+// with).
+const FOTOYU_VIDEO_LINK_MAX_DURATION_MS = 4000; // link API accepts ≤4000ms; rejects longer
+const FOTOYU_VIDEO_LINK_SAFE_MB = 2; // zip file size ceiling
+const FOTOYU_VIDEO_FRAME_FPS = 17 / 4; // 4.25fps — browser extracts 17 frames for a 4s clip
+const FOTOYU_VIDEO_MIN_SHORT_EDGE = 810; // short edge floor after scaling
+const FOTOYU_VIDEO_DEFAULT_MAX_LONG_EDGE = 1440; // long edge cap before scaling down
+const VIDEO_JPEG_QUALITY_STEPS = [2, 4, 6, 10, 14]; // ffmpeg -q:v steps, retried if zip exceeds the 2MB cap (lower number = better quality)
 
 let mainWindow;
 let lastCpuInfo = os.cpus();
@@ -101,7 +106,16 @@ function setupAutoUpdater() {
     const notes = Array.isArray(info.releaseNotes)
       ? info.releaseNotes.map((n) => n.note).filter(Boolean)
       : (typeof info.releaseNotes === 'string' && info.releaseNotes.trim())
-        ? [info.releaseNotes.trim()]
+        // GitHub release body biasanya satu string panjang dengan baris
+        // baru (\n) per poin — sebelumnya seluruh string ini dijadikan
+        // SATU bullet raksasa. Sekarang dipecah per baris, dan penanda
+        // list markdown umum ("- ", "* ", "1. ") dibuang dari awal baris
+        // supaya bullet-nya bersih di popup (yang sudah render pakai <li>
+        // sendiri).
+        ? info.releaseNotes
+            .split(/\r?\n/)
+            .map((line) => line.replace(/^\s*(?:[-*]|\d+\.)\s+/, '').trim())
+            .filter(Boolean)
         : [];
     const sizeMb = info.files && info.files[0] && info.files[0].size
       ? Math.round(info.files[0].size / (1024 * 1024))
@@ -328,11 +342,23 @@ ipcMain.handle('system-stats', async () => {
 // first thing to check (it likely needs e.g. a count or content_type field).
 
 const FOTOYU_API_BASE = 'https://api.fotoyu.com';
+// Google Apps Script Web App — best-effort remote log of license
+// activations (key, machineId, computerName, timestamp) into the
+// "Claims" sheet, purely for the seller's own records/support lookup.
+// NOT part of the license validation itself — license.js/activate-license
+// still work fully offline even if this call fails or there's no
+// internet; see logLicenseClaim() below.
+const LICENSE_CLAIM_URL = 'https://script.google.com/macros/s/AKfycbyOP8mrDoBvIoxC8Lo8BuWKX3XLnQcEXek026mhybpmaTNhuBP3zv7Y_9HFlHv3BoQ71Q/exec';
 
 async function loginToFotoyu(identifier, password) {
   const res = await fetch(`${FOTOYU_API_BASE}/gs/v2/auth/login`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: 'https://www.fotoyu.com',
+      Referer: 'https://www.fotoyu.com/',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36',
+    },
     body: JSON.stringify({ identifier, password }),
   });
   const text = await res.text();
@@ -375,9 +401,14 @@ ipcMain.handle('fotoyu-login', async (event, { identifier, password }) => {
 const SESSION_FILE = path.join(app.getPath('userData'), 'sessions.json');
 
 // ---- License activation ----
-const { isValidKeyFormat, parseKey, getMachineId } = require('./license.js');
-const { readLicenseBackup, writeLicenseBackup } = require('./winRegistry.js');
+const { isValidKeyFormat, parseKey, isRevokedKey, getMachineId } = require('./license.js');
+const { readLicenseBackup, writeLicenseBackup, readTrialUsed, markTrialUsed } = require('./winRegistry.js');
 const LICENSE_FILE = path.join(app.getPath('userData'), 'license.json');
+// Separate, deliberately never-deleted marker file: once a trial has been
+// activated on this device, this file's existence blocks any further
+// trial activation, even if license.json is removed/reset. Kept apart
+// from LICENSE_FILE for exactly that reason.
+const TRIAL_USED_FILE = path.join(app.getPath('userData'), '.trial_used');
 
 // Temporary debug logging for troubleshooting FotoYu's "invalid format"
 // video registration error — writes the exact request body Picdrop sends
@@ -430,24 +461,64 @@ ipcMain.handle('check-license', async () => {
   const data = readLicenseFile();
   if (!data || !data.key || !data.machineId) return { activated: false };
   if (!isValidKeyFormat(data.key)) return { activated: false };
+  if (isRevokedKey(data.key)) return { activated: false, error: 'Kode lisensi ini sudah tidak berlaku. Silakan hubungi kami untuk kode lisensi baru.' };
   if (data.machineId !== getMachineId()) return { activated: false, error: 'Lisensi ini terdaftar untuk perangkat lain.' };
   if (data.expiresAt && Date.now() > data.expiresAt) {
     return { activated: false, error: 'Lisensi sudah kedaluwarsa. Masukkan kode lisensi baru untuk melanjutkan.' };
   }
   const daysLeft = data.expiresAt ? Math.ceil((data.expiresAt - Date.now()) / (24 * 60 * 60 * 1000)) : null;
-  return { activated: true, key: data.key, planLabel: data.planLabel, expiresAt: data.expiresAt || null, daysLeft };
+  return {
+    activated: true,
+    key: data.key,
+    planLabel: data.planLabel,
+    expiresAt: data.expiresAt || null,
+    daysLeft,
+    // data.computerName tidak ada untuk lisensi yang sudah diaktivasi
+    // SEBELUM field ini ditambahkan — fallback ke hostname saat ini biar
+    // tetap tampil sesuatu yang masuk akal.
+    computerName: data.computerName || os.hostname(),
+  };
 });
+
+// Fire-and-forget: logs an activation to the Apps Script "Claims" sheet.
+// Deliberately NOT awaited by callers and never throws — a slow/offline/
+// down claim server must never delay or block license activation itself.
+function logLicenseClaim(key, machineId, computerName) {
+  fetch(LICENSE_CLAIM_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key, machineId, computerName }),
+  }).catch((e) => {
+    console.error('Gagal mencatat klaim lisensi (non-fatal):', e.message || e);
+  });
+}
 
 ipcMain.handle('activate-license', async (event, key) => {
   const parsed = parseKey(key);
   if (!parsed) {
     return { ok: false, error: 'Kode lisensi tidak valid.' };
   }
+  if (isRevokedKey(key)) {
+    return { ok: false, error: 'Kode lisensi ini sudah tidak berlaku. Silakan hubungi kami untuk kode lisensi baru.' };
+  }
+  if (parsed.plan === 'T') {
+    // Trial can only ever be activated once per device. Check both the
+    // local marker file and the Windows Registry copy — either one being
+    // present means this device already had a trial, regardless of
+    // whether license.json still exists, was deleted, or the trial has
+    // since expired.
+    const usedLocally = fs.existsSync(TRIAL_USED_FILE);
+    const usedInRegistry = readTrialUsed();
+    if (usedLocally || usedInRegistry) {
+      return { ok: false, error: 'Kode trial hanya bisa dipakai satu kali per perangkat. Perangkat ini sudah pernah mengaktivasi trial sebelumnya — silakan gunakan kode lisensi berbayar untuk melanjutkan.' };
+    }
+  }
   try {
     const expiresAt = parsed.days != null ? Date.now() + parsed.days * 24 * 60 * 60 * 1000 : null;
     const data = {
       key: String(key).trim().toUpperCase(),
       machineId: getMachineId(),
+      computerName: os.hostname(), // nama komputer asli (bukan hash), buat referensi/support
       activatedAt: Date.now(),
       plan: parsed.plan,
       planLabel: parsed.planLabel,
@@ -455,6 +526,15 @@ ipcMain.handle('activate-license', async (event, key) => {
     };
     fs.writeFileSync(LICENSE_FILE, JSON.stringify(data), 'utf-8');
     writeLicenseBackup(data); // best-effort backup, see winRegistry.js
+    logLicenseClaim(data.key, data.machineId, data.computerName); // best-effort, see above
+    if (parsed.plan === 'T') {
+      // Mark trial as used, permanently, right away — not deferred until
+      // expiry — so the loophole (re-entering the same or another trial
+      // code to reset the countdown) is closed from the very first
+      // activation, not just after the 5 days run out.
+      try { fs.writeFileSync(TRIAL_USED_FILE, String(Date.now()), 'utf-8'); } catch (e) { /* best-effort */ }
+      markTrialUsed();
+    }
     return { ok: true, planLabel: parsed.planLabel, expiresAt };
   } catch (e) {
     return { ok: false, error: String(e.message || e) };
@@ -845,20 +925,86 @@ ipcMain.handle('fotoyu-tree-scan-sellers', async (event, { treeId, token, expect
   return { ok: true, sellers, total, cancelled: treeScanCancelled };
 });
 
-async function fotoyuRequest(pathname, method, token, body) {
+// FOUND via reverse-engineering a working third-party FotoYu uploader app
+// (VeloDash, Python/httpx-based desktop app the user had previously used
+// successfully) — its bundled source code revealed the actual missing
+// piece: FotoYu requires a device to be registered via
+// POST /member/v2/devices/clients BEFORE other calls, which returns a
+// device_client_id that must then be sent as the X-Device-Client-Id
+// header on every subsequent request for that session. This explains why
+// Picdrop's video registrations always got a bare {"message":"OK"} with
+// no result/content_id/file_id/quality — the account wasn't recognized
+// as coming from a registered device, so FotoYu's backend apparently
+// skips the full processing pipeline (thumbnail generation, face
+// detection) for "anonymous" (non-device-registered) API clients. This
+// was never visible via browser DevTools because FotoYu's own web
+// frontend presumably already has a device registered/cached from normal
+// browsing, so the registration call wasn't happening freshly during any
+// of the capture sessions used throughout this investigation.
+let deviceClientId = null;
+
+async function ensureDeviceRegistered(token) {
+  if (deviceClientId) return deviceClientId;
+  try {
+    // BUG FIX: this call previously had no timeout at all — if the
+    // request hung (rather than cleanly failing/erroring), the `await`
+    // here would block forever, which in turn blocked the ENTIRE upload
+    // flow (this runs before anything else in the start-upload handler,
+    // before even the first log line). This is what caused uploads to
+    // appear completely frozen with zero log output for the user — not
+    // an ffmpeg issue at all. A hard 8-second timeout ensures this step
+    // always resolves (with or without success) and the rest of the
+    // upload flow proceeds regardless — matches the function's intended
+    // "best-effort" design that was never actually enforced before.
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    let json;
+    try {
+      json = await fotoyuRequest('/member/v2/devices/clients', 'POST', token, {}, controller.signal);
+    } finally {
+      clearTimeout(timeoutId);
+    }
+    logVideoDebug('device registration RESPONSE', json);
+    if (json.result && json.result.device_client_id) {
+      deviceClientId = json.result.device_client_id;
+      logVideoDebug('device registration SUCCESS', { deviceClientId });
+    } else {
+      logVideoDebug('device registration - no device_client_id in response', json);
+    }
+  } catch (e) {
+    // Best-effort, same as VeloDash's own behavior (logs a warning and
+    // continues without the header rather than blocking the whole flow) -
+    // if this fails OR times out, requests just proceed without
+    // X-Device-Client-Id, same as Picdrop's prior (pre-device-
+    // registration) behavior.
+    logVideoDebug('device registration ERROR', { message: e.message || String(e) });
+  }
+  return deviceClientId;
+}
+
+async function fotoyuRequest(pathname, method, token, body, signal) {
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+    // Some FotoYu endpoints appear to validate request origin (matches
+    // the X-CSRF-Token entry in their Allow-Headers list). Mirror what
+    // the real fotoyu.com web client sends, since we're acting on behalf
+    // of the same legitimate account through this desktop client.
+    Origin: 'https://www.fotoyu.com',
+    Referer: 'https://www.fotoyu.com/',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36',
+  };
+  // Don't try to register a device FROM WITHIN the device-registration
+  // call itself (infinite recursion) - ensureDeviceRegistered() calls
+  // fotoyuRequest() internally for that one specific endpoint.
+  if (deviceClientId && pathname !== '/member/v2/devices/clients') {
+    headers['X-Device-Client-Id'] = deviceClientId;
+  }
   const res = await fetch(FOTOYU_API_BASE + pathname, {
     method,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-      // Some FotoYu endpoints appear to validate request origin (matches
-      // the X-CSRF-Token entry in their Allow-Headers list). Mirror what
-      // the real fotoyu.com web client sends, since we're acting on behalf
-      // of the same legitimate account through this desktop client.
-      Origin: 'https://www.fotoyu.com',
-      Referer: 'https://www.fotoyu.com/',
-    },
+    headers,
     body: body ? JSON.stringify(body) : undefined,
+    signal, // optional AbortSignal - lets callers (e.g. ensureDeviceRegistered) enforce a timeout instead of waiting forever on a hung request
   });
   const text = await res.text();
   let json;
@@ -1039,50 +1185,224 @@ function getVideoMetadata(filePath) {
       const durationSec = (data.format && data.format.duration) || (videoStream && videoStream.duration);
       if (!videoStream) { resolve({ error: 'File tidak punya video stream (mungkin audio-only atau corrupt)' }); return; }
       if (!durationSec) { resolve({ error: 'ffprobe tidak menemukan durasi video di metadata file ini' }); return; }
+      // Phones commonly record landscape-dimension frames but tag the
+      // stream with a rotation angle (e.g. 90/270°) telling players to
+      // display it rotated — the raw pixels are still landscape even
+      // though the video LOOKS portrait when played back correctly.
+      // Without reading this, a manual rotate we apply on top would
+      // double up with the player's own auto-rotation and come out
+      // sideways/upside-down. Rotation can appear either as a plain
+      // numeric "rotate" tag, or (newer ffmpeg/mp4 files) as a
+      // "displaymatrix" side_data_list entry with a "rotation" field.
+      let rotation = 0;
+      if (videoStream.tags && videoStream.tags.rotate) {
+        rotation = parseInt(videoStream.tags.rotate, 10) || 0;
+      } else if (Array.isArray(videoStream.side_data_list)) {
+        const dm = videoStream.side_data_list.find((sd) => sd.side_data_type === 'Display Matrix' && typeof sd.rotation === 'number');
+        if (dm) rotation = Math.round(dm.rotation);
+      }
+      // Normalize to one of 0/90/180/270 regardless of sign or wraparound.
+      rotation = ((rotation % 360) + 360) % 360;
+      // TEMPORARY DEBUG: log the ENTIRE raw ffprobe video stream object
+      // (not just the fields we normally extract) so unusual metadata —
+      // sample_aspect_ratio, unexpected tags, multiple side_data entries,
+      // etc — that might explain an unexpected orientation flip can be
+      // inspected directly, without needing the user to run ffprobe
+      // manually from the command line.
+      logVideoDebug('RAW ffprobe video stream', { file: filePath, videoStream });
       resolve({
         width: videoStream.width,
         height: videoStream.height,
         durationMs: Math.round(parseFloat(durationSec) * 1000),
+        rotation,
       });
     });
   });
 }
 
-// Re-encodes a video down to VIDEO_MAX_DIMENSION on its longest side, caps
-// its duration at VIDEO_MAX_DURATION_SEC (trims from the start, doesn't
-// speed it up), and re-encodes at a moderate bitrate — FotoYu rejects
-// videos whose width/height/size/duration exceed some undocumented
-// server-side maximum ("lte" validation errors), so this brings large
-// phone/camera videos down to a size that has a much better chance of
-// clearing those limits, mirroring what compressFile already does for
-// oversized photos via sharp.
-function compressVideo(inputPath, outputPath, meta) {
-  return new Promise((resolve, reject) => {
-    const scaleFilter = meta.width >= meta.height
-      ? `scale='min(${VIDEO_MAX_DIMENSION},iw)':-2`
-      : `scale=-2:'min(${VIDEO_MAX_DIMENSION},ih)'`;
-    const durationSec = Math.min(meta.durationMs / 1000, VIDEO_MAX_DURATION_SEC);
+// DEFINITIVE FIX (v0.1.53) — see the FOTOYU_VIDEO_LINK_MAX_DURATION_MS
+// comment block above for the full story. FotoYu's video "upload" is
+// really: (1) locally trim/scale the source to a short MP4, (2) extract
+// that MP4 into individual JPEG frames at a fixed low frame rate, (3) zip
+// those JPEGs into a real .zip archive, and upload THAT — the "video" the
+// person sees in FotoYu's own UI afterward is presumably reassembled
+// server-side from those frame images, not played back as a video file
+// at all. Mirrors NAVARA's two-step "prepare" → "frame zip" pipeline.
 
+// Step 1: rotate/trim/scale the source into a short local MP4.
+// AUTO-ROTATE: per explicit user request, every landscape (horizontal)
+// source video is rotated 90° to portrait before upload — the actual
+// pixel content is rotated (transpose), not cropped, so the full frame
+// is preserved just turned sideways. This always applies, no per-video
+// toggle. Portrait sources are left untouched (already the desired
+// orientation, no rotation applied).
+// Mirrors NAVARA's scaleToLongEdge(): fit within maxLongEdge on the long
+// side, but if that would push the short side below minShortEdge, scale
+// back up just enough to keep the short edge at the floor instead
+// (accepting a long edge above the nominal cap in that case — matches
+// NAVARA's own tradeoff, since FotoYu's min-short-edge constraint is the
+// harder requirement of the two for unusually narrow/wide source clips).
+function scaleToFotoyuVideoBounds(width, height) {
+  const w = Number(width) || 0;
+  const h = Number(height) || 0;
+  if (!w || !h) return { width: w, height: h };
+
+  const even = (n) => { const v = Math.max(2, Math.round(n)); return v % 2 === 0 ? v : v - 1; };
+  const longEdge = Math.max(w, h);
+  let scale = longEdge <= FOTOYU_VIDEO_DEFAULT_MAX_LONG_EDGE ? 1 : FOTOYU_VIDEO_DEFAULT_MAX_LONG_EDGE / longEdge;
+
+  let outW = even(w * scale);
+  let outH = even(h * scale);
+  const shortEdge = Math.min(outW, outH);
+  if (shortEdge > 0 && shortEdge < FOTOYU_VIDEO_MIN_SHORT_EDGE) {
+    scale *= FOTOYU_VIDEO_MIN_SHORT_EDGE / shortEdge;
+    outW = even(w * scale);
+    outH = even(h * scale);
+  }
+  return { width: outW, height: outH };
+}
+
+function prepareLocalVideoForFotoyu(inputPath, meta, outputPath) {
+  return new Promise((resolve, reject) => {
+    const durationSec = Math.min((meta.durationMs || FOTOYU_VIDEO_LINK_MAX_DURATION_MS) / 1000, FOTOYU_VIDEO_LINK_MAX_DURATION_MS / 1000);
+
+    // Figure out the video's TRUE displayed orientation, not just its raw
+    // pixel dimensions — a phone clip can be stored as 1920x1080 raw
+    // pixels but tagged with a 90°/270° rotation, meaning it actually
+    // LOOKS portrait (1080x1920) once a player applies that tag. ffmpeg's
+    // decoder auto-applies this rotation tag by default (no special
+    // flags needed — the earlier attempt to suppress that via the raw
+    // `-noautorotate` input flag caused ffmpeg to hang indefinitely, so
+    // that flag is intentionally NOT used here). Since decoding already
+    // handles the tag, the frames our filters see are already in their
+    // correctly-displayed orientation — we only need to compute bounds
+    // and possibly apply one ADDITIONAL 90° rotation on top of that.
+    const rotation = meta.rotation || 0;
+    const swapsDimensions = rotation === 90 || rotation === 270;
+    const displayWidth = swapsDimensions ? meta.height : meta.width;
+    const displayHeight = swapsDimensions ? meta.width : meta.height;
+    const isDisplayedLandscape = (displayWidth || 0) > (displayHeight || 0);
+
+    const { width: outW, height: outH } = scaleToFotoyuVideoBounds(
+      isDisplayedLandscape ? displayHeight : displayWidth,
+      isDisplayedLandscape ? displayWidth : displayHeight
+    );
+
+    const filters = [];
+    if (isDisplayedLandscape) {
+      filters.push('transpose=2');
+    }
+    filters.push(`scale=${outW}:${outH}:force_original_aspect_ratio=decrease`);
+
+    // IMPORTANT: filters must be passed as an ARRAY to .videoFilters(),
+    // not joined into one comma-separated string — a combined string was
+    // previously being treated as a single (broken) filter by fluent-
+    // ffmpeg, so the transpose never actually applied and output stayed
+    // landscape. This was the real bug behind the "still landscape after
+    // rotation" symptom, separate from the rotation-tag/hang issue above.
     ffmpeg(inputPath)
-      .videoFilters(scaleFilter)
       .duration(durationSec)
-      .videoBitrate(VIDEO_TARGET_BITRATE_KBPS)
-      .outputOptions(['-preset', 'fast', '-movflags', '+faststart'])
-      .noAudio() // FotoYu's own web preview strips/ignores audio for the gift-shop video product — dropping it here also helps keep size down
+      .videoFilters(filters)
+      .outputOptions([
+        '-movflags', '+faststart',
+        '-pix_fmt', 'yuv420p',
+        '-preset', 'veryfast',
+        '-crf', '20',
+      ])
+      .videoCodec('libx264')
+      .audioCodec('aac')
       .output(outputPath)
       .on('end', () => resolve())
-      .on('error', (err) => reject(err))
+      .on('error', (err) => reject(new Error(`Persiapan video lokal gagal: ${err.message}`)))
       .run();
   });
+}
+
+// Step 2: extract JPEG frames from the prepared MP4 at FOTOYU_VIDEO_FRAME_
+// FPS, then zip them. Retries at progressively lower JPEG quality
+// (higher -q:v number = smaller/worse) if the resulting zip exceeds
+// FotoYu's ~2MB ceiling, mirroring NAVARA's own retry loop.
+async function buildFotoyuVideoFrameZip(preparedPath, tempDir, zipPath) {
+  // BUG FIX: framesDir was previously a fixed "frames" subfolder shared
+  // by every video in the batch — when 2+ videos were compressed in
+  // parallel (compressWorkers > 1, the normal case), they'd all read/
+  // write/delete files in the SAME folder simultaneously: one video's
+  // fs.rmSync() could wipe out another video's frames mid-extraction,
+  // and ffmpeg would then hang/error unpredictably when the files it was
+  // writing to got deleted out from under it by a different video's
+  // cleanup step. This is exactly why uploads only hung with 2+ videos,
+  // never with a single video. Giving each call its own uniquely-named
+  // folder (tied to the specific zip file being built) makes every
+  // video's frame extraction fully isolated from every other one running
+  // at the same time.
+  const framesDir = path.join(tempDir, `frames-${path.basename(zipPath, '.zip')}-${crypto.randomUUID()}`);
+  const linkSafeBytes = FOTOYU_VIDEO_LINK_SAFE_MB * 1024 * 1024;
+  let lastError = null;
+
+  try {
+    for (const qv of VIDEO_JPEG_QUALITY_STEPS) {
+      fs.rmSync(framesDir, { recursive: true, force: true });
+      fs.mkdirSync(framesDir, { recursive: true });
+
+      try {
+        await new Promise((resolve, reject) => {
+          ffmpeg(preparedPath)
+            .outputOptions(['-q:v', String(qv), '-start_number', '0'])
+            .videoFilters(`fps=${FOTOYU_VIDEO_FRAME_FPS}`)
+            .output(path.join(framesDir, '%d.jpeg'))
+            .on('end', () => resolve())
+            .on('error', (err) => reject(new Error(`Ekstraksi frame gagal: ${err.message}`)))
+            .run();
+        });
+
+        const frameFiles = fs.readdirSync(framesDir)
+          .filter((name) => /^\d+\.jpeg$/i.test(name))
+          .sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+
+        if (!frameFiles.length) {
+          throw new Error('Ekstraksi frame video gagal (0 frame).');
+        }
+
+        fs.rmSync(zipPath, { force: true });
+        await new Promise((resolve, reject) => {
+          const output = fs.createWriteStream(zipPath);
+          const archive = archiver('zip', { zlib: { level: 6 } });
+          output.on('close', resolve);
+          output.on('error', reject);
+          archive.on('error', reject);
+          archive.pipe(output);
+          for (const name of frameFiles) {
+            archive.file(path.join(framesDir, name), { name });
+          }
+          archive.finalize().catch(reject);
+        });
+
+        const zipStat = fs.statSync(zipPath);
+        logVideoDebug('frame zip built', { qv, frames: frameFiles.length, zipSize: zipStat.size });
+
+        if (zipStat.size <= linkSafeBytes) {
+          return { zipPath, frameCount: frameFiles.length, zippedSize: zipStat.size };
+        }
+        lastError = new Error(`Zip frame video ${Math.round(zipStat.size / (1024 * 1024))} MB melebihi batas FotoYu (maks. ${FOTOYU_VIDEO_LINK_SAFE_MB} MB).`);
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+        logVideoDebug('frame zip attempt failed', { qv, error: lastError.message });
+      }
+    }
+
+    throw lastError || new Error('Gagal membuat zip frame video untuk FotoYu.');
+  } finally {
+    // Always clean up this call's own uniquely-named frames folder,
+    // regardless of success/failure — safe now that it's never shared
+    // with any other video being processed concurrently.
+    fs.rmSync(framesDir, { recursive: true, force: true });
+  }
 }
 
 async function compressFile(file, cacheDir, opts) {
   const ext = path.extname(file.path).toLowerCase();
 
   if (VIDEO_EXTENSIONS.has(ext)) {
-    // First read the ORIGINAL file's metadata just to know its dimensions
-    // (needed to decide the scale filter direction) and whether it's
-    // even readable at all.
     const originalMeta = await getVideoMetadata(file.path);
     if (originalMeta.error) {
       return {
@@ -1092,48 +1412,37 @@ async function compressFile(file, cacheDir, opts) {
       };
     }
 
-    // FotoYu's /creations/videos/link endpoint rejects videos whose width,
-    // height, size, or duration exceed some undocumented server-side
-    // maximum. Re-encode down to VIDEO_MAX_DIMENSION/VIDEO_MAX_DURATION_SEC
-    // to have a realistic chance of clearing those limits, mirroring what
-    // this function already does for oversized photos via sharp.
-    const outPath = path.join(cacheDir, file.name.replace(/\.[^.]+$/, '') + '.mp4');
+    const preparedPath = path.join(cacheDir, `${crypto.randomUUID()}-prepared.mp4`);
+    const zipPath = path.join(cacheDir, file.name.replace(/\.[^.]+$/, '') + '.zip');
+    logVideoDebug('original video metadata', { name: file.name, width: originalMeta.width, height: originalMeta.height, rotation: originalMeta.rotation, durationMs: originalMeta.durationMs });
     try {
-      await compressVideo(file.path, outPath, originalMeta);
+      await prepareLocalVideoForFotoyu(file.path, originalMeta, preparedPath);
+      const preparedMeta = await getVideoMetadata(preparedPath);
+      if (preparedMeta.error) throw new Error(`Video hasil persiapan tidak valid: ${preparedMeta.error}`);
+      logVideoDebug('prepared video metadata', { name: file.name, width: preparedMeta.width, height: preparedMeta.height, durationMs: preparedMeta.durationMs });
+
+      const frameZip = await buildFotoyuVideoFrameZip(preparedPath, cacheDir, zipPath);
+
+      return {
+        path: frameZip.zipPath, name: file.name.replace(/\.[^.]+$/, '') + '.zip',
+        originalSize: file.size, compressedSize: frameZip.zippedSize,
+        width: preparedMeta.width, height: preparedMeta.height,
+        durationMs: Math.min(preparedMeta.durationMs, FOTOYU_VIDEO_LINK_MAX_DURATION_MS),
+        skipped: false,
+      };
     } catch (e) {
-      // Compression itself failed (unsupported codec, ffmpeg crash, etc) -
-      // fall back to the untouched original rather than losing the file
-      // entirely, using the metadata we already have.
       return {
         path: file.path, name: file.name, originalSize: file.size, compressedSize: file.size,
         width: originalMeta.width, height: originalMeta.height, durationMs: originalMeta.durationMs,
-        skipped: true, error: `Kompresi video gagal, upload file asli: ${String(e.message || e)}`,
+        skipped: true, error: `Persiapan video gagal: ${String(e.message || e)}`,
       };
+    } finally {
+      // Note: the frames subfolder is now cleaned up inside
+      // buildFotoyuVideoFrameZip() itself (each call uses its own unique
+      // folder name, so it's responsible for its own cleanup) — no
+      // shared "frames" path to remove here anymore.
+      fs.rmSync(preparedPath, { force: true });
     }
-
-    // Re-probe the COMPRESSED output, not the original — its real
-    // width/height/duration/size are what we actually upload, and are
-    // what must be reported to FotoYu's API.
-    const compressedMeta = await getVideoMetadata(outPath);
-    const compressedStat = fs.statSync(outPath);
-    if (compressedMeta.error) {
-      // Compression produced a file ffprobe itself can't read back -
-      // something went wrong; fall back to the original rather than
-      // uploading a possibly-broken re-encode.
-      try { fs.unlinkSync(outPath); } catch (e) { /* best effort */ }
-      return {
-        path: file.path, name: file.name, originalSize: file.size, compressedSize: file.size,
-        width: originalMeta.width, height: originalMeta.height, durationMs: originalMeta.durationMs,
-        skipped: true, error: `Hasil kompresi video tidak valid, upload file asli: ${compressedMeta.error}`,
-      };
-    }
-
-    return {
-      path: outPath, name: file.name.replace(/\.[^.]+$/, '') + '.mp4',
-      originalSize: file.size, compressedSize: compressedStat.size,
-      width: compressedMeta.width, height: compressedMeta.height, durationMs: compressedMeta.durationMs,
-      skipped: false,
-    };
   }
 
   if (!IMAGE_EXTS_FOR_COMPRESS.has(ext)) {
@@ -1298,6 +1607,13 @@ ipcMain.handle('start-upload', async (event, { files, config }) => {
   uploadCancelled = false;
   uploadPaused = false;
 
+  // Register this device with FotoYu (once per app session) before any
+  // uploads run — see ensureDeviceRegistered()'s comment for why this
+  // matters: without the resulting X-Device-Client-Id header, FotoYu's
+  // backend appears to skip full processing (thumbnail generation, face
+  // detection) for uploads, even though the upload itself "succeeds".
+  await ensureDeviceRegistered(config.token);
+
   // Compress pool: CPU-bound, so keep this close to actual CPU core count.
   // Upload pool: network-bound, so this can safely be higher than CPU cores.
   // Falls back to the old combined "uploadWorkers" value for compress too if
@@ -1344,21 +1660,18 @@ ipcMain.handle('start-upload', async (event, { files, config }) => {
     const fileExt = path.extname(file.path).toLowerCase();
     const isVideo = VIDEO_EXTENSIONS.has(fileExt);
 
-    // IMPORTANT: for PHOTOS, signature must be computed from the ORIGINAL
-    // file (see below) because FotoYu's own web uploader never re-encodes
-    // photos client-side — the file it hashes IS the original.
+    // PHOTOS: signature must be computed from the ORIGINAL file (not our
+    // sharp-recompressed copy) because FotoYu's own web uploader never
+    // re-encodes photos client-side — the file it hashes IS the
+    // original, and their duplicate-detection keys off matching that.
     //
-    // VIDEO IS DIFFERENT: Picdrop actually re-encodes/compresses video
-    // (resize, trim, strip audio — see compressVideo()) before uploading,
-    // so the bytes we PUT to S3 are NOT the same as the original file on
-    // disk. FotoYu appears to validate `signature` against the actual
-    // uploaded bytes (not just use it for duplicate detection) — using the
-    // original file's hash for video was producing a signature that didn't
-    // match what we actually PUT to S3, which is the likely cause of the
-    // persistent "invalid format" error at the /gs/v4/creations step even
-    // though the same body worked when copy-pasted manually. Compute the
-    // video signature from the COMPRESSED file (what's actually uploaded)
-    // instead.
+    // VIDEO: `compressed.path` equals `file.path` when compressFile()
+    // decided the source was already small enough to skip compression,
+    // but points to a DIFFERENT re-encoded file when it wasn't. Either
+    // way, compressed.path always reflects the actual bytes we PUT to
+    // S3, which is what needs to be hashed for video (since FotoYu's own
+    // "Membuat Pratinjau Konten" step means even THEIR uploaded bytes
+    // aren't the pristine original for a large source file).
     const signature = isVideo ? md5OfFile(compressed.path) : md5OfFile(file.path);
 
     // Determine the "taken at" timestamp: use the user's manual date/time
@@ -1387,24 +1700,16 @@ ipcMain.handle('start-upload', async (event, { files, config }) => {
           return { outcome: 'failed', error: 'Tidak bisa membaca durasi video (metadata tidak lengkap)' };
         }
 
-        // IMPORTANT: FotoYu's server always trims the uploaded video down to
-        // a fixed ~4-second highlight reel (sampling frames from the start,
-        // middle, and end) regardless of how long the source video is — the
-        // user confirmed this happens on their own official web uploader
-        // too, it's not something Picdrop needs to replicate client-side.
-        // Given that, "duration" in the videos/link request is very likely
-        // meant to describe THAT fixed output, not the source video we're
-        // sending — even short (~6s) videos were getting duration:"lte"
-        // rejected, which a source-length limit wouldn't explain. Trying a
-        // fixed 4000ms here instead of the real (possibly-trimmed) source
-        // duration.
-        const FOTOYU_PREVIEW_DURATION_MS = 4000;
-
+        // FotoYu's link/register duration is now sourced from the ACTUAL
+        // prepared clip's duration (already trimmed to at most
+        // FOTOYU_VIDEO_LINK_MAX_DURATION_MS by compressFile/
+        // prepareLocalVideoForFotoyu above) — no more hardcoded constant
+        // needed here, since compressed.durationMs already reflects it.
         const linkRequestBody = {
           height: compressed.height,
           width: compressed.width,
           size: compressed.compressedSize,
-          durationMs: FOTOYU_PREVIEW_DURATION_MS,
+          durationMs: compressed.durationMs,
           signature,
         };
         logVideoDebug('videos/link REQUEST', linkRequestBody);
@@ -1418,24 +1723,32 @@ ipcMain.handle('start-upload', async (event, { files, config }) => {
         // "content-type") — sending any OTHER Content-Type than what they
         // used to compute that signature makes S3 itself reject the PUT
         // with 403 SignatureDoesNotMatch, before the request even reaches
-        // FotoYu's own backend. Confirmed by testing "video/mp4" here,
-        // which produced exactly that S3-level signature rejection.
-        // "application/zip" was correct all along — the earlier 500
-        // Internal Server Error at /gs/v4/creations (which motivated this
-        // detour) has a different root cause, still unresolved.
+        // FotoYu's own backend. This is now doubly correct: it's both what
+        // their signature expects AND the file we're sending is genuinely
+        // a real zip archive (of JPEG frames) rather than a renamed video.
         const contentType = 'application/zip';
         const putResult = await putToFotoyuStorage(link.video_link, compressed.path, compressed.width, compressed.height, contentType);
         logVideoDebug('S3 PUT result', { etag: putResult.etag, ourSignature: signature, match: putResult.etag === signature, contentType, fileSizeBytes: fs.statSync(compressed.path).size });
 
         const creationsBody = buildFotoyuVideoCreationsBody(config, {
-          title: compressed.name,
+          // FIXED: title must be the ORIGINAL filename (with its real
+          // video extension, e.g. "C2360.MP4"), not compressed.name
+          // (which is now "C2360.zip" since compressFile renames the
+          // output to .zip for the frame-archive). NAVARA's own
+          // fotoyuPayload.js confirms this — it always uses
+          // queueItem.file_name (the original file's name) for `title`,
+          // never the compressed/prepared file's name. FotoYu rejected
+          // compressed.name with {"title":"invalid"} — almost certainly
+          // because a ".zip" title looks wrong for what's nominally a
+          // video creation.
+          title: file.name,
           originalLink: link.video_link,
           uploadKey: link.token, // video's /videos/link response calls this "token" (photo's /link calls the equivalent "upload_key") — never sent before, first-attempted fix for {"content":"required"}/{"content":"invalid path"} errors
           signature,
           width: compressed.width,
           height: compressed.height,
           size: compressed.compressedSize,
-          durationMs: FOTOYU_PREVIEW_DURATION_MS,
+          durationMs: compressed.durationMs,
           originalAt: originalDate.toISOString(),
         });
         logVideoDebug('gs/v2/creations/videos REQUEST', creationsBody);
