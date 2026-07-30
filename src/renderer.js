@@ -1,11 +1,12 @@
-function updateLicenseStatusBox({ planLabel, expiresAt, daysLeft }) {
+function updateLicenseStatusBox({ planLabel, expiresAt, daysLeft, computerName }) {
   const statusBox = document.getElementById('licenseStatusBox');
   if (!statusBox) return;
+  const computerLine = computerName ? ` · Komputer: <strong>${escapeHtml(computerName)}</strong>` : '';
   if (expiresAt) {
     const expiryText = new Date(expiresAt).toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' });
-    statusBox.innerHTML = `Paket <strong>${planLabel || '—'}</strong> · Berlaku sampai <strong>${expiryText}</strong> (${daysLeft ?? '—'} hari lagi)`;
+    statusBox.innerHTML = `Paket <strong>${planLabel || '—'}</strong> · Berlaku sampai <strong>${expiryText}</strong> (${daysLeft ?? '—'} hari lagi)${computerLine}`;
   } else {
-    statusBox.innerHTML = `Paket <strong>${planLabel || '—'}</strong> · Berlaku selamanya ✓`;
+    statusBox.innerHTML = `Paket <strong>${planLabel || '—'}</strong> · Berlaku selamanya ✓${computerLine}`;
   }
 }
 
@@ -54,10 +55,9 @@ document.getElementById('updateNowBtn')?.addEventListener('click', () => {
   window.api.sendUpdateChoice('install-now');
 });
 
-document.getElementById('updateLaterBtn')?.addEventListener('click', () => {
-  window.api.sendUpdateChoice('later');
-  document.getElementById('updateOverlay')?.classList.remove('open');
-});
+// Tombol "Nanti Saja" sengaja dihapus — update overlay ini sekarang wajib,
+// tidak bisa di-skip/ditutup. Satu-satunya aksi yang tersedia adalah
+// "Update Sekarang".
 
 // ---------- License activation (checked before anything else) ----------
 (async () => {
