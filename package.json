@@ -47,6 +47,7 @@
       "category": "public.app-category.photography",
       "identity": null
     },
+    "afterPack": "./scripts/removeMacPermissions.js",
     "dmg": {
       "title": "Picdrop Upload Assistant"
     },
