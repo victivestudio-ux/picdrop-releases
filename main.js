@@ -480,17 +480,35 @@ ipcMain.handle('check-license', async () => {
   };
 });
 
-// Fire-and-forget: logs an activation to the Apps Script "Claims" sheet.
-// Deliberately NOT awaited by callers and never throws — a slow/offline/
-// down claim server must never delay or block license activation itself.
-function logLicenseClaim(key, machineId, computerName) {
-  fetch(LICENSE_CLAIM_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ key, machineId, computerName }),
-  }).catch((e) => {
-    console.error('Gagal mencatat klaim lisensi (non-fatal):', e.message || e);
-  });
+// Ini sekarang WAJIB di-await sebelum aktivasi lokal dilakukan — beda
+// dari versi sebelumnya yang fire-and-forget cuma buat logging. Server
+// Apps Script ("Claims") sudah punya logic yang menolak kalau kode yang
+// sama dipakai di machineId yang berbeda — sebelumnya respons itu
+// diabaikan begitu saja, jadi satu kode bisa diaktivasi berkali-kali di
+// device manapun. Sekarang aktivasi WAJIB online supaya pengecekan
+// lintas-device ini beneran berlaku; kalau tidak ada koneksi sama
+// sekali, aktivasi ditolak (bukan dilewatkan diam-diam).
+async function checkAndLogLicenseClaim(key, machineId, computerName) {
+  let res;
+  try {
+    res = await fetch(LICENSE_CLAIM_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key, machineId, computerName }),
+    });
+  } catch (e) {
+    return { ok: false, error: 'Butuh koneksi internet untuk aktivasi lisensi. Pastikan perangkat terhubung ke internet, lalu coba lagi.' };
+  }
+  let data;
+  try {
+    data = await res.json();
+  } catch (e) {
+    return { ok: false, error: 'Gagal memverifikasi lisensi (server tidak merespons dengan benar). Coba lagi sebentar.' };
+  }
+  if (!data || data.ok !== true) {
+    return { ok: false, error: (data && data.error) || 'Kode lisensi ini sudah diaktivasi di perangkat lain.' };
+  }
+  return { ok: true };
 }
 
 ipcMain.handle('activate-license', async (event, key) => {
@@ -514,11 +532,19 @@ ipcMain.handle('activate-license', async (event, key) => {
     }
   }
   try {
+    const machineId = getMachineId();
+    const computerName = os.hostname();
+    // Pengecekan lintas-device WAJIB lolos dulu sebelum menulis apapun
+    // secara lokal — lihat checkAndLogLicenseClaim() di atas.
+    const claim = await checkAndLogLicenseClaim(String(key).trim().toUpperCase(), machineId, computerName);
+    if (!claim.ok) {
+      return { ok: false, error: claim.error };
+    }
     const expiresAt = parsed.days != null ? Date.now() + parsed.days * 24 * 60 * 60 * 1000 : null;
     const data = {
       key: String(key).trim().toUpperCase(),
-      machineId: getMachineId(),
-      computerName: os.hostname(), // nama komputer asli (bukan hash), buat referensi/support
+      machineId,
+      computerName, // nama komputer asli (bukan hash), buat referensi/support
       activatedAt: Date.now(),
       plan: parsed.plan,
       planLabel: parsed.planLabel,
@@ -526,7 +552,6 @@ ipcMain.handle('activate-license', async (event, key) => {
     };
     fs.writeFileSync(LICENSE_FILE, JSON.stringify(data), 'utf-8');
     writeLicenseBackup(data); // best-effort backup, see winRegistry.js
-    logLicenseClaim(data.key, data.machineId, data.computerName); // best-effort, see above
     if (parsed.plan === 'T') {
       // Mark trial as used, permanently, right away — not deferred until
       // expiry — so the loophole (re-entering the same or another trial
@@ -1621,7 +1646,7 @@ ipcMain.handle('start-upload', async (event, { files, config }) => {
   const uploadWorkers = parseInt(config.uploadWorkers, 10) || 8;
   const compressWorkers = parseInt(config.compressWorkers, 10) || Math.min(uploadWorkers, 4);
   const quality = parseInt(config.compressQuality, 10) || 82;
-  const maxDimension = parseInt(config.maxDimension, 10) || 2500;
+  const maxDimension = parseInt(config.maxDimension, 10) || 1440;
   const autoRetry = config.autoRetry !== false; // default on
   const maxRetries = Math.max(0, parseInt(config.retryCount, 10) || 2);
 

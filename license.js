@@ -28,7 +28,7 @@ const PLANS = {
   '6': { label: '6 bulan', days: 180 },
   'Y': { label: '1 tahun', days: 365 },
   'L': { label: 'Lifetime (selamanya)', days: null },
-  'T': { label: 'Trial 5 hari', days: 5 },
+  'T': { label: 'Trial 2 hari', days: 2 },
 };
 
 function checksum(part1, part2, plan) {
