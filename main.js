@@ -219,6 +219,22 @@ ipcMain.handle('pick-folder', async () => {
   return result.filePaths[0];
 });
 
+// "Pilih Media" — untuk upload file satuan tanpa scan seluruh folder,
+// beda dari "Pilih Folder" yang memindai satu folder utuh.
+ipcMain.handle('pick-files', async (event, { mode }) => {
+  const exts = mode === 'video' ? [...VIDEO_EXTENSIONS] : [...IMAGE_EXTENSIONS];
+  const extNoDot = exts.map((e) => e.replace('.', ''));
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: mode === 'video' ? 'Video' : 'Foto', extensions: extNoDot }],
+  });
+  if (result.canceled || result.filePaths.length === 0) return [];
+  return result.filePaths.map((p) => {
+    const stat = fs.statSync(p);
+    return { path: p, name: path.basename(p), size: stat.size, mtime: stat.mtimeMs };
+  });
+});
+
 ipcMain.handle('scan-folder', async (event, { folderPath, mode, recursive = true }) => {
   if (!folderPath || !fs.existsSync(folderPath)) {
     return { ok: false, error: 'Folder tidak ditemukan' };
@@ -290,6 +306,95 @@ ipcMain.handle('list-files', async (event, { folderPath, mode, limit = Infinity,
   return results;
 });
 
+// ---- Watch Folder: auto-detect newly created photo/video files in a
+// folder (e.g. a camera-tethering software's save folder, or an SD-card
+// WiFi transfer folder) and notify the renderer so it can auto-upload
+// them — reusing the EXACT SAME compress+upload pipeline as a manual
+// batch (see 'start-upload' below). This handler only detects and
+// reports files; it deliberately does not touch compressFile/upload
+// logic at all, to avoid any risk to the already-working manual flow.
+let activeFolderWatcher = null;
+let watchPendingPaths = new Set(); // paths currently being size-stability-checked
+
+function extensionsForMode(mode) {
+  if (mode === 'video') return VIDEO_EXTENSIONS;
+  if (mode === 'foto+video') return new Set([...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS]);
+  return IMAGE_EXTENSIONS;
+}
+
+// Cameras/tethering software/SD-WiFi transfers write files gradually.
+// Uploading mid-write would send a corrupt/incomplete file, so we wait
+// until the file's size stops changing across several checks before
+// treating it as "ready to upload".
+async function waitUntilFileStable(filePath, { intervalMs = 500, stableChecks = 3, timeoutMs = 30000 } = {}) {
+  const start = Date.now();
+  let lastSize = -1;
+  let stableCount = 0;
+  while (Date.now() - start < timeoutMs) {
+    let size;
+    try {
+      size = fs.statSync(filePath).size;
+    } catch (e) {
+      // Some cameras write a temp file then rename it — the path may not
+      // exist yet for a brief moment. Just keep waiting.
+      await new Promise((r) => setTimeout(r, intervalMs));
+      continue;
+    }
+    if (size > 0 && size === lastSize) {
+      stableCount += 1;
+      if (stableCount >= stableChecks) return true;
+    } else {
+      stableCount = 0;
+    }
+    lastSize = size;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return false; // gave up — caller skips this file rather than risk a partial upload
+}
+
+ipcMain.handle('start-watch-folder', async (event, { folderPath, mode, recursive = false }) => {
+  if (activeFolderWatcher) {
+    activeFolderWatcher.close();
+    activeFolderWatcher = null;
+  }
+  watchPendingPaths = new Set();
+  const exts = extensionsForMode(mode);
+
+  activeFolderWatcher = fs.watch(folderPath, { recursive: !!recursive }, (eventType, filename) => {
+    if (!filename) return;
+    const ext = path.extname(filename).toLowerCase();
+    if (!exts.has(ext)) return;
+
+    const fullPath = path.join(folderPath, filename);
+    if (watchPendingPaths.has(fullPath)) return;
+    if (!fs.existsSync(fullPath)) return; // this event was a deletion, not a creation
+
+    watchPendingPaths.add(fullPath);
+    (async () => {
+      const stable = await waitUntilFileStable(fullPath);
+      watchPendingPaths.delete(fullPath);
+      if (!stable) return;
+      try {
+        const stat = fs.statSync(fullPath);
+        mainWindow.webContents.send('watch-new-file', {
+          path: fullPath, name: filename, size: stat.size, mtime: stat.mtimeMs,
+        });
+      } catch (e) { /* file disappeared before we could stat it — skip it */ }
+    })();
+  });
+
+  return { ok: true };
+});
+
+ipcMain.handle('stop-watch-folder', async () => {
+  if (activeFolderWatcher) {
+    activeFolderWatcher.close();
+    activeFolderWatcher = null;
+  }
+  watchPendingPaths = new Set();
+  return { ok: true };
+});
+
 // ---- System stats (CPU / RAM) ----
 
 function cpuUsagePercent() {
@@ -317,6 +422,7 @@ ipcMain.handle('system-stats', async () => {
   return {
     cpu: cpuUsagePercent(),
     ram: ramPercent,
+    cpuCores: os.cpus().length,
   };
 });
 
@@ -675,6 +781,33 @@ ipcMain.handle('load-presets', async () => {
   }
 });
 
+// ---- Dashboard stats persistence ----
+// Previously the dashboard's numbers (total uploads, batch count, duplicate
+// count, per-day upload history, recent batch rows, average speed samples)
+// only lived in renderer.js memory — closing the app reset everything back
+// to zero. This just saves that same data to a JSON file whenever it
+// changes, and hands it back on startup so the dashboard picks up where it
+// left off.
+const DASHBOARD_STATS_FILE = path.join(app.getPath('userData'), 'dashboard-stats.json');
+
+ipcMain.handle('save-dashboard-stats', async (event, stats) => {
+  try {
+    fs.writeFileSync(DASHBOARD_STATS_FILE, JSON.stringify(stats), 'utf-8');
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+ipcMain.handle('load-dashboard-stats', async () => {
+  try {
+    if (!fs.existsSync(DASHBOARD_STATS_FILE)) return null;
+    return JSON.parse(fs.readFileSync(DASHBOARD_STATS_FILE, 'utf-8'));
+  } catch (e) {
+    return null;
+  }
+});
+
 ipcMain.handle('fotoyu-search-fototree', async (event, { query, token }) => {
   try {
     const url = `${FOTOYU_API_BASE}/tree/v1/trees/search?page=1&limit=20&name=${encodeURIComponent(query)}&is_upload=true`;
@@ -816,6 +949,153 @@ ipcMain.handle('fotoyu-top-events-by-sales', async (event, { token, samplePages 
       .slice(0, 10);
 
     return { ok: true, events, sampledCount: soldItems.length };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+// Info akun creator (member_id yang BENAR untuk follow/count, rating asli,
+// status verifikasi) — endpoint /gs/v2/creators, ditemukan lewat DevTools.
+// Ganti dari /gs/v1/accounts yang ternyata punya member_id BEDA (bukan
+// creator member_id) — itu sebabnya follow/count selalu gagal sebelumnya.
+ipcMain.handle('fotoyu-get-account-info', async (event, { token }) => {
+  token = String(token || '').trim();
+  try {
+    const url = `${FOTOYU_API_BASE}/gs/v2/creators`;
+    const res = await fetchWithRetry(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const json = await res.json();
+    if (!res.ok) return { ok: false, error: json.message || `Error ${res.status}` };
+    const r = json.result;
+    return {
+      ok: true,
+      status: r.status || null,
+      memberId: r.member_id || null,
+      creatorRating: r.creator_rating ?? null,
+      creatorRatingCount: r.creator_rating_count ?? null,
+    };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+// Followers/Following — endpoint yang BENAR adalah /member/v1/follow/count
+// (bukan /member/v1/count seperti dugaan awal — itu bug path, bukan
+// masalah auth/WAF seperti yang sempat dikira).
+ipcMain.handle('fotoyu-get-social-counts', async (event, { token, memberId }) => {
+  token = String(token || '').trim();
+  try {
+    const url = `${FOTOYU_API_BASE}/member/v1/follow/count?member_id=${encodeURIComponent(memberId)}`;
+    const res = await fetchWithRetry(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const json = await res.json();
+    if (!res.ok) return { ok: false, error: json.message || `Error ${res.status}` };
+    return { ok: true, followerCount: json.result.follower_count ?? 0, followingCount: json.result.following_count ?? 0 };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+
+  }
+});
+
+// Saldo asli (aktif + tertunda) dari dompet Fo**Yu — endpoint ini
+// ditemukan lewat DevTools Network tab di fotoyu.com.
+ipcMain.handle('fotoyu-get-balance', async (event, { token }) => {
+  token = String(token || '').trim();
+  try {
+    const url = `${FOTOYU_API_BASE}/payment/v2/withdraw/balance`;
+    const res = await fetchWithRetry(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const json = await res.json();
+    if (!res.ok) return { ok: false, error: json.message || `Error ${res.status}` };
+    const r = json.result;
+    return {
+      ok: true,
+      balance: r.balance ?? 0,
+      pendingBalance: r.pending_balance ?? 0,
+      excessBalance: r.excess_balance ?? 0,
+    };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+// Riwayat penjualan ("Penjualan Terbaru" di Dashboard) — endpoint
+// ditemukan lewat DevTools Network tab. Cuma ambil transaction_type
+// "Received" (penjualan), skip "Withdraw" (penarikan saldo).
+ipcMain.handle('fotoyu-get-transaction-history', async (event, { token, page = 1, limit = 20 }) => {
+  token = String(token || '').trim();
+  try {
+    const url = `${FOTOYU_API_BASE}/payment/v5/transactions/history?page=${page}&limit=${limit}&q=`;
+    const res = await fetchWithRetry(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const json = await res.json();
+    if (!res.ok) return { ok: false, error: json.message || `Error ${res.status}` };
+    const sales = (json.result || [])
+      .filter((t) => t.transaction_type === 'Received')
+      .map((t) => ({
+        invoiceId: t.payment_invoice,
+        username: t.collector_name,
+        amount: t.amount,
+        status: t.status,
+        date: t.transaction_date,
+      }));
+    return { ok: true, sales };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+// Notifikasi "foto terjual" — pakai endpoint yang sama dengan fitur
+// "Event Terpopuler" (creations?filter=sold, diurutkan dari yang paling
+// baru terjual). Renderer nyimpen content_id penjualan terakhir yang
+// sudah dilihat, dan kirim itu ke sini tiap poll — apapun yang lebih
+// baru dari itu dianggap "penjualan baru".
+ipcMain.handle('fotoyu-check-new-sales', async (event, { token, lastKnownContentId }) => {
+  token = String(token || '').trim();
+  try {
+    const url = `${FOTOYU_API_BASE}/gs/v5/creations?page=1&limit=10&filter=sold&sort_by=purchased_at&sort_dir=desc`;
+    const res = await fetchWithRetry(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const json = await res.json();
+    if (!res.ok) return { ok: false, error: json.message || `Error ${res.status}` };
+    const items = (json.result && json.result.data) || [];
+    if (items.length === 0) return { ok: true, newSales: [], latestContentId: lastKnownContentId || null };
+
+    const latestContentId = items[0].content_id;
+
+    // First check ever (belum ada baseline) — jangan anggap semua item
+    // sebagai "baru", cukup simpan baseline-nya saja.
+    if (!lastKnownContentId) {
+      return { ok: true, newSales: [], latestContentId };
+    }
+
+    const knownIndex = items.findIndex((it) => it.content_id === lastKnownContentId);
+    const newSales = knownIndex === -1 ? items : items.slice(0, knownIndex);
+    return { ok: true, newSales, latestContentId };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+// Real fee breakdown from FotoYu's own API — used to show "Rincian Harga"
+// (Net Creator / FotoYu Fee) in the Upload page with actual numbers,
+// instead of a guessed/hardcoded split.
+ipcMain.handle('fotoyu-get-fee', async (event, { price, tagId, token }) => {
+  token = String(token || '').trim();
+  try {
+    const url = `${FOTOYU_API_BASE}/payment/v2/transactions/fee?price=${encodeURIComponent(price)}&tag_id=${encodeURIComponent(tagId)}`;
+    const res = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const text = await res.text();
+    let json;
+    try { json = JSON.parse(text); } catch (e) { json = { raw: text }; }
+    if (!res.ok) return { ok: false, error: `Gagal ambil rincian harga (${res.status}): ${json.message || text.slice(0, 200)}` };
+    const r = json.result;
+    if (!r) return { ok: false, error: 'Respons fee kosong.' };
+    return {
+      ok: true,
+      fee: {
+        fotoyuFeeNominal: r.fotoyu_fee?.web?.nominal ?? 0,
+        fotoyuFeePercentage: r.fotoyu_fee?.web?.percentage ?? 0,
+        finalNominal: r.price?.web?.final?.nominal ?? Number(price),
+        netCreatorNominal: r.price?.web?.net_creator?.nominal ?? 0,
+        netCreatorPercentage: r.price?.web?.net_creator?.percentage ?? 0,
+      },
+    };
   } catch (e) {
     return { ok: false, error: String(e.message || e) };
   }

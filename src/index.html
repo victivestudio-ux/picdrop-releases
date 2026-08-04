@@ -80,13 +80,16 @@
       </div>
 
       <nav class="nav">
-        <button class="nav-item active" data-page="upload">Upload</button>
-        <button class="nav-item" data-page="dashboard">Dashboard</button>
-        <button class="nav-item" data-page="tree">Analisa Event</button>
-        <button class="nav-item" data-page="analytics">Analisa Fotomu</button>
-        <button class="nav-item" data-page="accounts">Accounts</button>
-        <button class="nav-item" data-page="settings">Settings</button>
-        <button class="nav-item" data-page="guide">Panduan</button>
+        <div class="nav-group-label">Menu Utama</div>
+        <button class="nav-item active" data-page="upload"><span class="nav-icon">⬆️</span><span data-i18n="nav_upload">Upload</span></button>
+        <button class="nav-item" data-page="tethering"><span class="nav-icon">🔗</span><span data-i18n="nav_tethering">Tethering</span></button>
+        <button class="nav-item" data-page="dashboard"><span class="nav-icon">📊</span><span data-i18n="nav_dashboard">Dashboard</span></button>
+        <button class="nav-item" data-page="tree"><span class="nav-icon">🌳</span><span data-i18n="nav_tree">Analisa Event</span></button>
+        <button class="nav-item" data-page="analytics"><span class="nav-icon">📈</span><span data-i18n="nav_analytics">Analisis Akun</span></button>
+        <button class="nav-item" data-page="accounts"><span class="nav-icon">👤</span><span data-i18n="nav_accounts">Accounts</span></button>
+        <div class="nav-group-label">Sistem</div>
+        <button class="nav-item" data-page="settings"><span class="nav-icon">⚙️</span><span data-i18n="nav_settings">Settings</span></button>
+        <button class="nav-item" data-page="guide"><span class="nav-icon">📖</span><span data-i18n="nav_guide">Panduan</span></button>
       </nav>
 
       <div class="sidebar-bottom">
@@ -112,11 +115,42 @@
     </aside>
 
     <main class="content">
+      <header class="topbar">
+        <div class="topbar-spacer"></div>
+        <div class="topbar-actions">
+          <div class="topbar-notif-wrap">
+            <button class="topbar-icon-btn" id="topbarNotifBtn" title="Notifikasi penjualan">
+              🔔
+              <span id="topbarNotifBadge" class="topbar-notif-badge" style="display:none;">0</span>
+            </button>
+            <div id="topbarNotifPanel" class="topbar-notif-panel" style="display:none;">
+              <div class="topbar-notif-panel-title">Notifikasi Penjualan</div>
+              <div id="topbarNotifList" class="topbar-notif-list">
+                <div class="hint-text" style="padding:16px;">Belum ada penjualan baru.</div>
+              </div>
+            </div>
+          </div>
+          <button class="topbar-icon-btn" id="topbarThemeBtn" title="Ganti tema">🌙</button>
+          <button class="topbar-lang" id="topbarLangBtn" title="Ganti bahasa" style="display:none;">🌐 <span id="topbarLangLabel">ID</span></button>
+          <div class="topbar-divider"></div>
+          <div class="topbar-account" id="topbarAccountChip">
+            <div class="topbar-avatar-wrap">
+              <div class="avatar">?</div>
+              <span class="topbar-active-dot"></span>
+            </div>
+            <div>
+              <div class="topbar-account-name">—</div>
+              <div class="topbar-account-role">FotoYu Creator</div>
+            </div>
+          </div>
+        </div>
+      </header>
+      <div class="content-scroll">
       <!-- DASHBOARD -->
       <section id="page-dashboard" class="page">
         <header class="page-header">
           <div>
-            <h1>Dashboard</h1>
+            <h1 data-i18n="title_dashboard">Dashboard</h1>
             <div class="page-sub">Ringkasan aktivitas upload Anda</div>
           </div>
         </header>
@@ -149,7 +183,7 @@
           <div class="panel">
             <div class="panel-title-row">
               <div class="panel-title">Upload 30 Hari Terakhir</div>
-              <div class="hint-text">Avg — foto/hari</div>
+              <div class="hint-text" id="avgPerDayHint">Avg — foto/hari</div>
             </div>
             <svg id="uploadChart" viewBox="0 0 560 260" class="chart-svg"></svg>
           </div>
@@ -174,9 +208,34 @@
               <path d="M 20 110 A 80 80 0 0 1 180 110" class="gauge-track" />
               <path id="gaugeFill" d="M 20 110 A 80 80 0 0 1 180 110" class="gauge-fill" />
             </svg>
-            <div class="gauge-label"><span id="gaugeValue">0.0</span><span class="gauge-unit">MB/s</span></div>
+            <div class="gauge-label"><span id="gaugeValue">0.0</span><span class="gauge-unit">foto/detik</span></div>
             <div class="gauge-range"><span>0</span><span id="gaugeMax">18</span></div>
             <div class="hint-text" style="text-align:center;">Rata-rata kecepatan upload semua batch</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title-row">
+            <div class="panel-title">
+              <span class="dashboard-sales-icon">🧾</span> Penjualan Terbaru
+            </div>
+            <button class="topbar-icon-btn" id="dashboardSalesRevealBtn" title="Tampilkan harga">👁</button>
+          </div>
+          <div id="dashboardSalesTableWrap" style="overflow-x:auto;">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>INVOICE ID</th>
+                  <th>USERNAME</th>
+                  <th>PRICE</th>
+                  <th>STATUS</th>
+                  <th style="text-align:right;">DATE</th>
+                </tr>
+              </thead>
+              <tbody id="dashboardSalesTableBody">
+                <tr><td colspan="5" class="hint-text" style="padding:16px;">Memuat…</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </section>
@@ -185,7 +244,7 @@
       <section id="page-upload" class="page active">
         <header class="page-header">
           <div>
-            <h1>Upload Karyamu</h1>
+            <h1 data-i18n="title_upload">Upload Karyamu</h1>
             <div class="page-sub">Unggah foto ke FotoYu dengan aman</div>
           </div>
           <button class="btn btn-outline" id="openLoginBtn">Login akun</button>
@@ -210,6 +269,13 @@
                   </div>
                 </div>
               </div>
+              <div id="feeBreakdownBox" class="price-breakdown" style="display:none;">
+                <div class="pb-row"><span>Net Creator</span><span id="pbNetCreator">—</span></div>
+                <div class="pb-row"><span>FotoYu Fee</span><span id="pbFotoyuFee">—</span></div>
+                <div class="pb-divider"></div>
+                <div class="pb-row pb-total"><span>Harga Jual ke Yuser</span><span id="pbFinal">—</span></div>
+              </div>
+              <div id="feeBreakdownHint" class="hint-text" style="margin-top:-6px; margin-bottom:14px;">Pilih FotoTree dulu untuk lihat rincian harga.</div>
               <div class="field-row">
                 <div class="field grow">
                   <label>TANGGAL <span class="label-hint">auto dari foto</span></label>
@@ -227,32 +293,6 @@
             </div>
 
             <div class="panel">
-              <div class="panel-title">Folder sumber</div>
-              <div class="field">
-                <label>PATH FOLDER</label>
-                <div class="folder-row">
-                  <input id="folderPath" type="text" readonly placeholder="Pilih folder sumber untuk memindai foto atau video." />
-                  <button class="btn btn-outline" id="changeFolderBtn">Browse</button>
-                </div>
-              </div>
-              <div class="field-warn" style="margin-bottom:10px;">
-                <strong>OPSI PEMINDAIAN</strong> · Satu sesi upload hanya satu jenis file - Ganti mode lalu scan ulang untuk jenis lain.
-              </div>
-              <div class="tabs tabs-wide">
-                <button class="tab active" data-mode="foto">Foto</button>
-                <button class="tab" data-mode="video">Video</button>
-              </div>
-              <div class="toggle-row-grid">
-                <label class="toggle-switch-field">
-                  <span class="toggle-switch"><input type="checkbox" id="subfolderToggle" checked /><span class="toggle-slider"></span></span>
-                  Pindai subfolder
-                </label>
-              </div>
-            </div>
-          </div>
-
-          <div class="upload-grid-right">
-            <div class="panel">
               <div class="panel-title">Preset</div>
               <div class="preset-row">
                 <select id="presetSelect"><option value="">— pilih preset —</option></select>
@@ -265,12 +305,50 @@
                 <button class="btn btn-outline btn-sm" id="presetNameCancelBtn">Batal</button>
               </div>
             </div>
+
             <div class="panel">
-              <div class="panel-title">Ringkasan Upload</div>
+              <div class="panel-title">Deskripsi</div>
               <div class="field">
                 <label>Deskripsi (Opsional)</label>
                 <textarea id="description" rows="3" placeholder="Ceritakan tentang konten kamu"></textarea>
               </div>
+            </div>
+          </div>
+
+          <div class="upload-grid-right">
+            <div class="panel">
+              <div class="panel-title">Folder sumber</div>
+              <div class="folder-dropzone" id="folderDropzone">
+                <svg class="folder-dropzone-border" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                  <rect x="1" y="1" width="98" height="98" rx="6" ry="6" />
+                </svg>
+                <div class="folder-dropzone-icon">📁</div>
+                <div class="folder-dropzone-title">Pilih media atau folder sumber untuk memindai foto</div>
+                <div class="folder-dropzone-desc">Pilih file foto/video satuan, atau pilih folder DCIM kamera untuk dipindai secara otomatis.</div>
+                <div class="folder-dropzone-actions">
+                  <button class="btn btn-primary" id="pickMediaBtn">Pilih Media</button>
+                  <button class="btn btn-outline" id="changeFolderBtn">Pilih Folder</button>
+                </div>
+                <div class="folder-dropzone-path" id="folderPathDisplay"></div>
+              </div>
+              <input id="folderPath" type="text" readonly style="display:none;" />
+              <div class="field-warn" style="margin-bottom:10px;">
+                <strong>OPSI PEMINDAIAN</strong> · Satu sesi upload hanya satu jenis file - Ganti mode lalu scan ulang untuk jenis lain.
+              </div>
+              <div class="tabs tabs-wide">
+                <button class="tab active" data-mode="foto">Foto</button>
+                <button class="tab" data-mode="video">Video</button>
+              </div>
+              <div class="toggle-row-grid" style="display:none;">
+                <label class="toggle-switch-field">
+                  <span class="toggle-switch"><input type="checkbox" id="subfolderToggle" checked /><span class="toggle-slider"></span></span>
+                  Pindai subfolder
+                </label>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">Ringkasan Upload</div>
               <div class="summary-box summary-box-cyan">
                 <div class="summary-icon">↑</div>
                 <div>
@@ -282,7 +360,7 @@
                 <div class="summary-icon summary-icon-neutral">⏱</div>
                 <div>
                   <div class="summary-title-sm">Estimasi Durasi</div>
-                  <div class="summary-label" id="scanMeta">Estimasi awal (~5 foto/detik + preflight)</div>
+                  <div class="summary-label" id="scanMeta">Pilih folder atau media untuk lihat estimasi</div>
                 </div>
               </div>
               <button class="btn btn-primary btn-lg" id="startUploadBtn" style="width:100%; margin-top:14px;">↑ Mulai Upload</button>
@@ -294,7 +372,7 @@
           </div>
         </div>
 
-        <div class="panel preview-panel">
+        <div class="panel preview-panel" style="display:none;">
           <div class="preview-panel-header">
             <div class="panel-title" style="margin:0;">Preview Foto</div>
             <label class="toggle-switch-field">
@@ -307,7 +385,7 @@
           </div>
         </div>
 
-        <div class="panel">
+        <div class="panel progress-panel">
           <div class="progress-header">
             <span id="progressStatusText">Menunggu…</span>
           </div>
@@ -330,10 +408,74 @@
         </div>
       </section>
 
+      <!-- TETHERING (dulu panel ngambang "Watch Folder") -->
+      <section id="page-tethering" class="page">
+        <header class="page-header">
+          <h1 data-i18n="title_tethering">Tethering Auto-Upload</h1>
+        </header>
+        <div class="page-sub">Pilih folder hasil foto kamera tethering kamu untuk diunggah secara otomatis.</div>
+
+        <div class="upload-grid">
+          <div class="upload-grid-left">
+            <div class="panel">
+              <div class="panel-title">Konfigurasi Unggahan</div>
+              <p class="hint-text" style="margin-bottom:14px;">Diambil otomatis dari setting yang lagi aktif di halaman <strong>Upload</strong>. Mau ganti FotoTree/harga? Buka halaman Upload dulu.</p>
+              <div class="config-summary-row">
+                <span class="config-summary-label">FotoTree</span>
+                <span class="config-summary-value" id="tetheringSummaryFototree">Belum dipilih</span>
+              </div>
+              <div class="config-summary-row">
+                <span class="config-summary-label">Harga Dasar</span>
+                <span class="config-summary-value" id="tetheringSummaryPrice">—</span>
+              </div>
+              <div id="tetheringSummaryFeeBox" class="price-breakdown" style="display:none;">
+                <div class="pb-row"><span>Net Creator</span><span id="tetheringSummaryNetCreator">—</span></div>
+                <div class="pb-row"><span>FotoYu Fee</span><span id="tetheringSummaryFotoyuFee">—</span></div>
+                <div class="pb-divider"></div>
+                <div class="pb-row pb-total"><span>Harga Jual ke Yuser</span><span id="tetheringSummaryFinal">—</span></div>
+              </div>
+              <div class="config-summary-row">
+                <span class="config-summary-label">Lokasi</span>
+                <span class="config-summary-value" id="tetheringSummaryLocation">—</span>
+              </div>
+              <button class="btn btn-outline" id="tetheringGoToUploadBtn" style="width:100%; margin-top:16px;">Buka Halaman Upload</button>
+            </div>
+          </div>
+
+          <div class="upload-grid-right">
+            <div class="panel">
+              <div class="panel-title-row">
+                <div class="panel-title">
+                  <span id="tetheringStatusDot" class="tethering-dot"></span>
+                  Tethered Auto-Upload
+                </div>
+                <span id="tetheringStatusText" class="status-pill status-pill-off">Tidak Aktif</span>
+              </div>
+              <p class="hint-text" style="margin-bottom:16px;">Pantau satu folder terus-menerus. Begitu ada foto/video baru masuk (misal dari software tethering kamera seperti Canon EOS Utility / Sony Imaging Edge, atau SD card WiFi), otomatis dikompres &amp; diupload.</p>
+
+              <div class="field">
+                <label>FOLDER TETHERING KAMERA</label>
+                <div class="folder-row">
+                  <input id="tetheringFolderPathInput" type="text" readonly placeholder="Belum ada folder dipilih" />
+                  <button class="btn btn-outline" id="tetheringPickFolderBtn">Pilih Folder</button>
+                </div>
+              </div>
+
+              <button class="btn btn-primary btn-lg" id="tetheringToggleBtn" style="width:100%; margin-top:14px;">Mulai Watching</button>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">Aktivitas</div>
+              <div id="watchLogBox" class="watch-log-box">Belum ada aktivitas. Pilih folder lalu klik "Mulai Watching".</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- TREE ANALYZER -->
       <section id="page-tree" class="page">
         <header class="page-header">
-          <h1>Analisa Event</h1>
+          <h1 data-i18n="title_tree">Analisa Event</h1>
           <button class="btn btn-outline" id="treeHistoryBtn">Riwayat</button>
         </header>
         <div class="search-row">
@@ -353,9 +495,54 @@
       <!-- ANALYTICS -->
       <section id="page-analytics" class="page">
         <header class="page-header">
-          <h1>Analisa Fotomu</h1>
+          <h1 data-i18n="title_analytics">Analisis Akun</h1>
           <div id="analyticsAccountBadge" class="analytics-account-badge"></div>
         </header>
+
+        <div class="panel account-profile-card">
+          <div class="account-profile-avatar" id="accountProfileAvatar">?</div>
+          <div class="account-profile-info">
+            <div class="account-profile-name-row">
+              <div class="account-profile-name" id="accountProfileName">—</div>
+              <span id="accountVerifiedBadge" class="verified-badge" style="display:none;">✓ Verified Creator</span>
+            </div>
+            <div class="account-profile-handle" id="accountProfileHandle">—</div>
+          </div>
+          <div class="account-profile-stats">
+            <div class="account-profile-stat">
+              <div class="account-profile-stat-value" id="accountProfileFollowers">—</div>
+              <div class="account-profile-stat-label">Followers</div>
+            </div>
+            <div class="account-profile-stat">
+              <div class="account-profile-stat-value" id="accountProfileFollowing">—</div>
+              <div class="account-profile-stat-label">Following</div>
+            </div>
+            <div class="account-profile-stat">
+              <div class="account-profile-stat-value" id="accountProfileRating">—</div>
+              <div class="account-profile-stat-label">Rating</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel account-balance-card">
+          <div class="account-balance-total-row">
+            <div>
+              <div class="account-balance-label">TOTAL KESELURUHAN</div>
+              <div class="account-balance-value" id="accountBalanceTotal">••••••••</div>
+            </div>
+            <button class="topbar-icon-btn" id="accountBalanceRevealBtn" title="Tampilkan saldo">👁</button>
+          </div>
+          <div class="account-balance-split">
+            <div>
+              <div class="account-balance-sub-label">Saldo Aktif</div>
+              <div class="account-balance-sub-value account-balance-active" id="accountBalanceActive">••••••</div>
+            </div>
+            <div>
+              <div class="account-balance-sub-label">Saldo Tertunda</div>
+              <div class="account-balance-sub-value" id="accountBalancePending">••••••</div>
+            </div>
+          </div>
+        </div>
 
         <div class="analytics-top-row">
           <div class="panel analytics-summary-panel">
@@ -403,7 +590,7 @@
       <!-- ACCOUNTS -->
       <section id="page-accounts" class="page">
         <header class="page-header">
-          <h1>Accounts</h1>
+          <h1 data-i18n="title_accounts">Accounts</h1>
           <button class="btn btn-primary" id="addAccountBtn">+ Tambah akun</button>
         </header>
         <p class="hint-text" style="margin-bottom:16px;">Token tersimpan lokal — tak perlu login ulang tiap buka app.</p>
@@ -414,7 +601,32 @@
 
       <!-- SETTINGS -->
       <section id="page-settings" class="page">
-        <header class="page-header"><h1>Settings</h1></header>
+        <header class="page-header"><h1 data-i18n="title_settings">Settings</h1></header>
+
+        <div class="panel">
+          <div class="panel-title-row">
+            <div class="panel-title">Tampilan &amp; Tema</div>
+            <span class="hint-text" id="currentThemeLabel">SAAT INI: SISTEM</span>
+          </div>
+          <p class="hint-text" style="margin-bottom:16px;">Pilih tema tampilan aplikasi yang kamu suka.</p>
+          <div class="theme-grid">
+            <button class="theme-card" data-theme-choice="system">
+              <div class="theme-card-icon">🖥️</div>
+              <div class="theme-card-title">Ikuti Sistem</div>
+              <div class="theme-card-desc">Otomatis ikut mode gelap/terang di Windows/Mac kamu</div>
+            </button>
+            <button class="theme-card" data-theme-choice="light">
+              <div class="theme-card-icon">☀️</div>
+              <div class="theme-card-title">Mode Terang</div>
+              <div class="theme-card-desc">Tampilan terang, kontras tinggi</div>
+            </button>
+            <button class="theme-card" data-theme-choice="dark">
+              <div class="theme-card-icon">🌙</div>
+              <div class="theme-card-title">Mode Gelap</div>
+              <div class="theme-card-desc">Tampilan gelap, nyaman di mata malam hari</div>
+            </button>
+          </div>
+        </div>
 
         <div class="panel">
           <div class="panel-title-row">
@@ -464,7 +676,7 @@
               </div>
               <div class="field grow">
                 <label>SISI TERPANJANG MAKS (PX)</label>
-                <input type="text" id="maxDimension" value="2500" />
+                <input type="text" id="maxDimension" value="1440" />
               </div>
             </div>
             <div style="text-align:right;">
@@ -518,7 +730,7 @@
       <section id="page-guide" class="page">
         <header class="page-header">
           <div>
-            <h1>Panduan</h1>
+            <h1 data-i18n="title_guide">Panduan</h1>
             <div class="page-sub">Cara pakai lengkap semua fitur Picdrop Upload Assistant</div>
           </div>
         </header>
@@ -609,6 +821,7 @@
           </ul>
         </div>
       </section>
+      </div>
     </main>
   </div>
 

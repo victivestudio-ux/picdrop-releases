@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   pickFolder: () => ipcRenderer.invoke('pick-folder'),
+  pickFiles: (mode) => ipcRenderer.invoke('pick-files', { mode }),
   scanFolder: (folderPath, mode, recursive) => ipcRenderer.invoke('scan-folder', { folderPath, mode, recursive }),
   listFiles: (folderPath, mode, recursive) => ipcRenderer.invoke('list-files', { folderPath, mode, recursive }),
   getExifDate: (filePath) => ipcRenderer.invoke('get-exif-date', filePath),
@@ -9,9 +10,20 @@ contextBridge.exposeInMainWorld('api', {
   systemStats: () => ipcRenderer.invoke('system-stats'),
   startUpload: (files, config) => ipcRenderer.invoke('start-upload', { files, config }),
   uploadControl: (action) => ipcRenderer.invoke('upload-control', action),
+  startWatchFolder: (folderPath, mode, recursive) => ipcRenderer.invoke('start-watch-folder', { folderPath, mode, recursive }),
+  stopWatchFolder: () => ipcRenderer.invoke('stop-watch-folder'),
+  onWatchNewFile: (callback) => {
+    ipcRenderer.on('watch-new-file', (event, data) => callback(data));
+  },
   fotoyuLogin: (identifier, password) => ipcRenderer.invoke('fotoyu-login', { identifier, password }),
   fotoyuSearchFototree: (query, token) => ipcRenderer.invoke('fotoyu-search-fototree', { query, token }),
   fotoyuTreeDetail: (treeId, token) => ipcRenderer.invoke('fotoyu-tree-detail', { treeId, token }),
+  fotoyuGetFee: (price, tagId, token) => ipcRenderer.invoke('fotoyu-get-fee', { price, tagId, token }),
+  fotoyuCheckNewSales: (token, lastKnownContentId) => ipcRenderer.invoke('fotoyu-check-new-sales', { token, lastKnownContentId }),
+  fotoyuGetBalance: (token) => ipcRenderer.invoke('fotoyu-get-balance', { token }),
+  fotoyuGetAccountInfo: (token) => ipcRenderer.invoke('fotoyu-get-account-info', { token }),
+  fotoyuGetSocialCounts: (token, memberId) => ipcRenderer.invoke('fotoyu-get-social-counts', { token, memberId }),
+  fotoyuGetTransactionHistory: (token, page, limit) => ipcRenderer.invoke('fotoyu-get-transaction-history', { token, page, limit }),
   fotoyuCreationsCounts: (date, token) => ipcRenderer.invoke('fotoyu-creations-counts', { date, token }),
   fotoyuCreationsList: (date, page, token, filter) => ipcRenderer.invoke('fotoyu-creations-list', { date, page, token, filter }),
   fotoyuCreationDetails: (contentId, token) => ipcRenderer.invoke('fotoyu-creation-details', { contentId, token }),
@@ -37,6 +49,8 @@ contextBridge.exposeInMainWorld('api', {
   activateLicense: (key) => ipcRenderer.invoke('activate-license', key),
   savePresets: (presets) => ipcRenderer.invoke('save-presets', presets),
   loadPresets: () => ipcRenderer.invoke('load-presets'),
+  saveDashboardStats: (stats) => ipcRenderer.invoke('save-dashboard-stats', stats),
+  loadDashboardStats: () => ipcRenderer.invoke('load-dashboard-stats'),
   onUploadProgress: (callback) => {
     ipcRenderer.on('upload-progress', (event, data) => callback(data));
   },
