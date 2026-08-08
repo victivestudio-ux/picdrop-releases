@@ -737,38 +737,45 @@
 
         <div class="panel">
           <div class="panel-title">1. Upload — mengunggah foto/video ke FotoYu</div>
-          <img src="assets/guide/guide-upload-1.png" alt="Screenshot halaman Upload — Event, Harga, Folder sumber, dan Preset" class="guide-illustration" />
-          <img src="assets/guide/guide-upload-2.png" alt="Screenshot halaman Upload — Preview Foto dan status progress" class="guide-illustration" />
           <p class="hint-text">Halaman utama untuk mengirim karya ke FotoYu. Alurnya:</p>
           <ol class="guide-list">
             <li><strong>Cari FotoTree</strong> — ketik nama event di kolom "Cari FotoTree" dan pilih dari saran yang muncul (data live dari FotoYu). Wajib dipilih agar foto masuk ke event yang benar.</li>
             <li><strong>Harga per foto</strong> — atur harga jual dalam Rupiah untuk seluruh batch ini.</li>
             <li><strong>Tanggal & waktu</strong> — dibiarkan otomatis (diambil dari data EXIF tiap foto) kecuali kamu centang "Tanggal custom" untuk memakai satu tanggal/waktu yang sama untuk semua foto di batch ini.</li>
-            <li><strong>Folder sumber</strong> — klik "Browse" untuk pilih folder berisi foto/video. Nyalakan "Pindai subfolder" kalau foto tersebar di banyak folder di dalamnya.</li>
-            <li><strong>Foto vs Video</strong> — satu sesi upload hanya memproses satu jenis file. Pilih tab yang sesuai sebelum scan folder.</li>
+            <li><strong>Folder sumber</strong> — klik "Pilih Folder" untuk memindai seluruh folder, atau "Pilih Media" kalau cuma mau pilih beberapa file foto/video satuan. Nyalakan "Pindai subfolder" kalau foto tersebar di banyak folder di dalamnya.</li>
+            <li><strong>Foto vs Video</strong> — satu sesi upload hanya memproses satu jenis file. Pilih tab yang sesuai sebelum scan folder, lalu ganti mode dan scan ulang kalau mau upload jenis lain.</li>
             <li><strong>Preset</strong> — kalau sering upload dengan pengaturan yang sama (harga, dsb), simpan sebagai preset supaya tidak perlu isi ulang tiap kali.</li>
-            <li><strong>Mulai Upload</strong> — klik tombol hijau untuk memulai. Bisa di-<strong>Pause</strong> atau <strong>Stop</strong> kapan saja selama proses berjalan.</li>
+            <li><strong>Mulai Upload</strong> — klik tombol hijau "Mulai Upload" di panel Ringkasan Upload kanan. Bisa di-<strong>Pause</strong> atau <strong>Stop</strong> kapan saja selama proses berjalan.</li>
             <li><strong>Auto-retry</strong> — file yang gagal di percobaan pertama akan dicoba ulang otomatis di latar belakang (sampai puluhan kali dengan jeda bertahap) sebelum benar-benar dianggap gagal — jadi gangguan internet sesaat biasanya sembuh sendiri tanpa perlu upload manual ulang.</li>
           </ol>
-          <p class="hint-text">Progress, kecepatan, dan status tiap file (selesai/duplikat/gagal) ditampilkan real-time di bagian bawah halaman.</p>
+          <p class="hint-text">Estimasi durasi, jumlah file yang akan diupload, dan progress real-time (selesai/duplikat/gagal) semuanya tampil di panel "Ringkasan Upload" sebelah kanan.</p>
         </div>
 
         <div class="panel">
-          <div class="panel-title">2. Dashboard — ringkasan aktivitas</div>
-          <img src="assets/guide/guide-dashboard.png" alt="Screenshot halaman Dashboard" class="guide-illustration" />
+          <div class="panel-title">2. Tethering — upload otomatis dari folder kamera</div>
+          <p class="hint-text">Untuk sesi foto langsung (tethering), Picdrop bisa memantau satu folder terus-menerus dan otomatis mengunggah setiap file baru yang masuk:</p>
+          <ol class="guide-list">
+            <li>Pengaturan event, harga, dan lokasi diambil otomatis dari yang sedang aktif di halaman <strong>Upload</strong> — kalau mau ganti, buka halaman Upload dulu lewat tombol "Buka Halaman Upload".</li>
+            <li>Klik <strong>Pilih Folder</strong> di bagian "Folder Tethering Kamera", arahkan ke folder tempat software tethering kamera kamu (misalnya Canon EOS Utility, Sony Imaging Edge) atau SD card WiFi menyimpan hasil jepretan.</li>
+            <li>Klik <strong>Mulai Watching</strong> — status berubah jadi "Aktif" dan setiap foto/video baru yang muncul di folder itu otomatis dikompres dan diupload lewat pipeline yang sama seperti upload manual.</li>
+            <li>Log aktivitas real-time (file mana yang terdeteksi dan statusnya) tampil di panel "Aktivitas".</li>
+          </ol>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">3. Dashboard — ringkasan aktivitas</div>
           <p class="hint-text">Menampilkan gambaran umum aktivitas upload kamu:</p>
           <ul class="guide-list">
             <li><strong>Total Uploads Bulan Ini</strong>, <strong>Batch Selesai</strong>, dan <strong>Duplikat Dilewati</strong> — angka ringkas di kartu atas.</li>
             <li><strong>Upload 30 Hari Terakhir</strong> — grafik tren upload harian.</li>
             <li><strong>Batch Terbaru</strong> — daftar batch upload paling akhir yang kamu jalankan.</li>
             <li><strong>Event Terpopuler</strong> — klik tombol "Muat" untuk melihat event/FotoTree mana yang paling laris berdasarkan data penjualan terbaru.</li>
-            <li><strong>Kecepatan Rata-rata</strong> — gauge kecepatan upload rata-rata dari seluruh batch, dalam MB/s.</li>
+            <li><strong>Kecepatan Rata-rata</strong> — gauge kecepatan upload rata-rata dari seluruh batch, dalam foto/detik.</li>
           </ul>
         </div>
 
         <div class="panel">
-          <div class="panel-title">3. Analisa Event — analisa satu FotoTree/event</div>
-          <img src="assets/guide/guide-tree.png" alt="Screenshot halaman Analisa Event" class="guide-illustration" />
+          <div class="panel-title">4. Analisa Event — analisa satu FotoTree/event</div>
           <p class="hint-text">Untuk melihat performa satu event secara mendalam:</p>
           <ol class="guide-list">
             <li>Ketik nama event di kolom pencarian dan klik <strong>Cari</strong>, atau buka <strong>Riwayat</strong> untuk event yang pernah dianalisa sebelumnya.</li>
@@ -779,10 +786,11 @@
         </div>
 
         <div class="panel">
-          <div class="panel-title">4. Analisa Fotomu — riwayat foto milik kamu sendiri</div>
-          <img src="assets/guide/guide-analytics.png" alt="Screenshot halaman Analisa Fotomu" class="guide-illustration" />
-          <p class="hint-text">Untuk melihat foto-foto yang sudah kamu upload, per tanggal:</p>
+          <div class="panel-title">5. Analisis Akun — profil, saldo, dan riwayat foto kamu</div>
+          <p class="hint-text">Halaman ini menggabungkan profil akun FotoYu kamu dengan riwayat upload:</p>
           <ul class="guide-list">
+            <li><strong>Kartu profil</strong> — foto, nama, handle, badge Verified Creator (kalau ada), serta jumlah Followers/Following/Rating, semua diambil live dari akun FotoYu kamu.</li>
+            <li><strong>Kartu saldo</strong> — total saldo, saldo aktif, dan saldo tertunda. Disamarkan (••••••) secara default, klik ikon mata 👁 untuk menampilkannya.</li>
             <li><strong>Ringkasan per tanggal</strong> — pilih rentang (14/30/60/90 hari terakhir) lalu klik "Muat Ringkasan" untuk melihat kotak-kotak tanggal mana saja yang ada aktivitas upload.</li>
             <li><strong>Tanggal tertentu</strong> — atau langsung pilih satu tanggal spesifik dan klik "Muat" untuk melihat detail foto di tanggal itu (total, tersedia, terjual, dsb) beserta galerinya.</li>
             <li>Klik salah satu foto di galeri untuk melihat detail lengkapnya (termasuk kapan foto itu diambil, berdasarkan EXIF).</li>
@@ -791,8 +799,7 @@
         </div>
 
         <div class="panel">
-          <div class="panel-title">5. Accounts — kelola akun FotoYu</div>
-          <img src="assets/guide/guide-accounts.png" alt="Screenshot halaman Accounts" class="guide-illustration" />
+          <div class="panel-title">6. Accounts — kelola akun FotoYu</div>
           <p class="hint-text">
             Picdrop mendukung banyak akun FotoYu sekaligus. Klik <strong>+ Tambah akun</strong> untuk login akun baru —
             token disimpan terenkripsi secara lokal di komputer kamu (memakai penyimpanan aman bawaan sistem operasi),
@@ -802,10 +809,10 @@
         </div>
 
         <div class="panel">
-          <div class="panel-title">6. Settings — pengaturan performa & lisensi</div>
-          <img src="assets/guide/guide-settings.png" alt="Screenshot halaman Settings" class="guide-illustration" />
+          <div class="panel-title">7. Settings — tampilan, lisensi & performa</div>
           <ul class="guide-list">
-            <li><strong>Lisensi</strong> — menampilkan status lisensi kamu (paket dan masa berlaku).</li>
+            <li><strong>Tampilan & Tema</strong> — pilih "Ikuti Sistem" (otomatis ikut mode gelap/terang di Windows/Mac kamu), "Mode Terang", atau "Mode Gelap" sesuai selera.</li>
+            <li><strong>Lisensi</strong> — menampilkan status lisensi kamu (paket dan masa berlaku). Klik "Update Lisensi" kapan saja untuk ganti paket.</li>
             <li><strong>Mode performa upload</strong> — pilih salah satu dari tiga preset (Hemat / Seimbang / Ngebut) sesuai kekuatan internet dan komputer kamu. Semakin tinggi angka "compress" dan "upload workers", semakin cepat prosesnya — tapi juga makin berat untuk CPU dan koneksi internet. Kalau sering timeout, turunkan ke mode yang lebih hemat.</li>
             <li><strong>Lanjutan — atur manual</strong> — untuk pengguna yang ingin mengatur sendiri jumlah worker, kualitas kompresi JPEG, dan ukuran maksimal foto, tanpa terpaku ke tiga preset di atas.</li>
           </ul>
@@ -814,9 +821,8 @@
         <div class="panel">
           <div class="panel-title">Tips &amp; hal penting lainnya</div>
           <ul class="guide-list">
-            <li><strong>Update aplikasi</strong> — Picdrop otomatis cek versi terbaru setiap dibuka dan mengunduhnya diam-diam di latar belakang. Setelah selesai, muncul satu popup dengan pilihan "Install Sekarang" atau "Nanti Saja".</li>
+            <li><strong>Update aplikasi</strong> — Picdrop otomatis cek versi terbaru setiap dibuka dan mengunduhnya diam-diam di latar belakang. Setelah selesai, muncul satu popup dengan pilihan "Install Sekarang".</li>
             <li><strong>Nomor versi</strong> aplikasi yang sedang kamu pakai selalu terlihat di pojok kiri bawah sidebar.</li>
-            <li><strong>Keamanan layar</strong> — jendela aplikasi ini tidak akan muncul di hasil screenshot atau screen-recording (Snipping Tool, OBS, share layar Zoom/Meet, dsb) sebagai perlindungan tambahan untuk konten kamu.</li>
             <li><strong>Duplikat</strong> — Picdrop mendeteksi foto yang sama persis dan otomatis melewatinya (tidak upload ganda), baik untuk foto yang diupload lewat aplikasi ini maupun lewat web resmi FotoYu.</li>
           </ul>
         </div>

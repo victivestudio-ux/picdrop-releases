@@ -1,0 +1,1765 @@
+function updateLicenseStatusBox({ planLabel, expiresAt, daysLeft, computerName }) {
+  const statusBox = document.getElementById('licenseStatusBox');
+  if (!statusBox) return;
+  const computerLine = computerName ? ` · Komputer: <strong>${escapeHtml(computerName)}</strong>` : '';
+  if (expiresAt) {
+    const expiryText = new Date(expiresAt).toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' });
+    statusBox.innerHTML = `Paket <strong>${planLabel || '—'}</strong> · Berlaku sampai <strong>${expiryText}</strong> (${daysLeft ?? '—'} hari lagi)${computerLine}`;
+  } else {
+    statusBox.innerHTML = `Paket <strong>${planLabel || '—'}</strong> · Berlaku selamanya ✓${computerLine}`;
+  }
+}
+
+// ---------- App version label (bottom-left of sidebar) ----------
+(async () => {
+  const el = document.getElementById('appVersionLabel');
+  if (!el) return;
+  try {
+    const version = await window.api.getAppVersion();
+    el.textContent = `Picdrop version ${version}`;
+  } catch (e) {
+    el.textContent = '';
+  }
+})();
+
+// ---------- Update popup (custom design, bukan native dialog) ----------
+function escapeHtml(str) {
+  const div = document.createElement('div');
+  div.textContent = str;
+  return div.innerHTML;
+}
+
+window.api.onUpdateDownloaded?.((data) => {
+  const overlay = document.getElementById('updateOverlay');
+  if (!overlay) return;
+
+  const versionTag = document.getElementById('updateTagVersion');
+  const sizeTag = document.getElementById('updateTagSize');
+  const notesList = document.getElementById('updateNotesList');
+
+  if (versionTag) versionTag.textContent = `v${data.version}`;
+  if (sizeTag) sizeTag.textContent = data.sizeMb ? `${data.sizeMb} MB` : '';
+
+  if (notesList) {
+    if (data.notes && data.notes.length > 0) {
+      notesList.innerHTML = data.notes.map((n) => `<li>${escapeHtml(n)}</li>`).join('');
+    } else {
+      notesList.innerHTML = '<li>Peningkatan performa dan perbaikan bug</li>';
+    }
+  }
+
+  overlay.classList.add('open');
+});
+
+document.getElementById('updateNowBtn')?.addEventListener('click', () => {
+  window.api.sendUpdateChoice('install-now');
+});
+
+// Tombol "Nanti Saja" sengaja dihapus — update overlay ini sekarang wajib,
+// tidak bisa di-skip/ditutup. Satu-satunya aksi yang tersedia adalah
+// "Update Sekarang".
+
+// ---------- License activation (checked before anything else) ----------
+(async () => {
+  const overlay = document.getElementById('licenseOverlay');
+  const res = await window.api.checkLicense();
+  if (res.activated) {
+    overlay.classList.remove('open');
+    updateLicenseStatusBox(res);
+    if (res.daysLeft != null && res.daysLeft <= 7) {
+      log(`⚠️ Lisensi (${res.planLabel}) akan habis dalam ${res.daysLeft} hari.`);
+    }
+    return;
+  }
+  const noteEl = document.getElementById('licenseNote');
+  if (res.error) noteEl.textContent = res.error;
+  overlay.classList.add('open');
+})();
+
+document.getElementById('licenseSubmitBtn')?.addEventListener('click', async () => {
+  const input = document.getElementById('licenseKeyInput');
+  const noteEl = document.getElementById('licenseNote');
+  const btn = document.getElementById('licenseSubmitBtn');
+  const key = input.value.trim();
+  if (!key) return;
+  btn.disabled = true;
+  btn.textContent = 'Memeriksa…';
+  const res = await window.api.activateLicense(key);
+  btn.disabled = false;
+  btn.textContent = 'Aktifkan';
+  if (!res.ok) {
+    noteEl.textContent = res.error || 'Kode lisensi tidak valid.';
+    noteEl.style.color = 'var(--red)';
+    return;
+  }
+  document.getElementById('licenseOverlay').classList.remove('open');
+  const checkRes = await window.api.checkLicense();
+  if (checkRes.activated) updateLicenseStatusBox(checkRes);
+});
+document.getElementById('licenseKeyInput')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') document.getElementById('licenseSubmitBtn').click();
+});
+
+// "Update Lisensi" button in Settings — reopens the same activation
+// overlay even when a license is already active (e.g. upgrading from a
+// trial key to a paid plan). Normally the overlay only auto-opens when
+// checkLicense() reports not-activated, so without this button there'd be
+// no way to enter a new key once a trial/plan is already active.
+document.getElementById('changeLicenseBtn')?.addEventListener('click', () => {
+  const overlay = document.getElementById('licenseOverlay');
+  const noteEl = document.getElementById('licenseNote');
+  const input = document.getElementById('licenseKeyInput');
+  const closeBtn = document.getElementById('licenseCloseBtn');
+  if (input) input.value = '';
+  if (noteEl) {
+    noteEl.textContent = 'Masukkan kode lisensi baru untuk mengganti paket yang sedang aktif.';
+    noteEl.style.color = '';
+  }
+  if (closeBtn) closeBtn.style.display = '';
+  overlay?.classList.add('open');
+});
+
+document.getElementById('licenseCloseBtn')?.addEventListener('click', () => {
+  document.getElementById('licenseOverlay')?.classList.remove('open');
+});
+
+// ---------- Navigation ----------
+const navItems = document.querySelectorAll('.nav-item');
+const pages = document.querySelectorAll('.page');
+
+navItems.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    navItems.forEach((b) => b.classList.remove('active'));
+    pages.forEach((p) => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('page-' + btn.dataset.page).classList.add('active');
+    if (btn.dataset.page === 'tree') {
+      const searchInput = document.getElementById('treeSearchInput');
+      if (searchInput && !searchInput.value.trim()) showTreeHistory();
+    }
+  });
+});
+
+// "Buka Panduan Lengkap" button inside Settings — jumps straight to the
+// Panduan page, same as clicking the sidebar nav item.
+document.getElementById('openGuideFromSettingsBtn')?.addEventListener('click', () => {
+  document.querySelector('.nav-item[data-page="guide"]')?.click();
+});
+
+// ---------- System stats ----------
+async function refreshStats() {
+  const stats = await window.api.systemStats();
+  document.getElementById('cpuBar').style.width = stats.cpu + '%';
+  document.getElementById('cpuVal').textContent = stats.cpu + '%';
+  document.getElementById('ramBar').style.width = stats.ram + '%';
+  document.getElementById('ramVal').textContent = stats.ram + '%';
+}
+setInterval(refreshStats, 1500);
+refreshStats();
+
+// ---------- FotoTree search autocomplete (live from FotoYu) ----------
+let selectedFototreeTagId = null;
+let selectedFototreeLocation = null;
+let fototreeSearchTimer = null;
+
+const fototreeInput = document.getElementById('fototree');
+const suggestionsBox = document.getElementById('fototreeSuggestions');
+
+fototreeInput?.addEventListener('input', () => {
+  selectedFototreeTagId = null; // typing invalidates the previous selection
+  selectedFototreeLocation = null;
+  const q = fototreeInput.value.trim();
+  clearTimeout(fototreeSearchTimer);
+
+  if (q.length < 3) {
+    suggestionsBox.classList.remove('open');
+    suggestionsBox.innerHTML = '';
+    return;
+  }
+
+  suggestionsBox.innerHTML = '<div class="suggestions-empty">Mencari…</div>';
+  suggestionsBox.classList.add('open');
+
+  fototreeSearchTimer = setTimeout(async () => {
+    const token = document.getElementById('apiToken')?.value || '';
+    const res = await window.api.fotoyuSearchFototree(q, token);
+    suggestionsBox.innerHTML = '';
+
+    if (!res.ok) {
+      const err = document.createElement('div');
+      err.className = 'suggestions-empty';
+      err.textContent = res.error;
+      suggestionsBox.appendChild(err);
+      return;
+    }
+    if (res.items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'suggestions-empty';
+      empty.textContent = 'Tidak ada FotoTree yang cocok.';
+      suggestionsBox.appendChild(empty);
+      return;
+    }
+    res.items.forEach((item) => {
+      const el = document.createElement('div');
+      el.className = 'suggestion-item';
+      el.innerHTML = `<span>${item.name}</span><span class="sug-count">${(item.location && item.location.name) || ''}</span>`;
+      el.addEventListener('click', () => {
+        fototreeInput.value = item.name;
+        selectedFototreeTagId = item.tagId;
+        selectedFototreeLocation = item.location || null;
+        suggestionsBox.classList.remove('open');
+      });
+      suggestionsBox.appendChild(el);
+    });
+  }, 350); // debounce so we don't fire a request on every keystroke
+});
+
+document.addEventListener('click', (e) => {
+  if (fototreeInput && !fototreeInput.contains(e.target) && !suggestionsBox.contains(e.target)) {
+    suggestionsBox.classList.remove('open');
+  }
+});
+
+// ---------- Source folder / mode tabs ----------
+let currentMode = 'foto';
+let currentFolder = null;
+let scannedFiles = [];
+
+document.querySelectorAll('.tab').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+    tab.classList.add('active');
+    currentMode = tab.dataset.mode;
+    if (currentFolder) scanCurrentFolder();
+  });
+});
+
+document.getElementById('changeFolderBtn').addEventListener('click', async () => {
+  const folder = await window.api.pickFolder();
+  if (!folder) return;
+  currentFolder = folder;
+  document.getElementById('folderPath').value = folder;
+  await scanCurrentFolder();
+});
+
+async function scanCurrentFolder() {
+  document.getElementById('scanMeta').textContent = 'Memindai…';
+  const recursive = document.getElementById('subfolderToggle')?.checked ?? true;
+  const result = await window.api.scanFolder(currentFolder, currentMode, recursive);
+  if (!result.ok) {
+    document.getElementById('scanMeta').textContent = result.error;
+    return;
+  }
+  document.getElementById('filesReadyCount').textContent = result.count.toLocaleString('id-ID');
+  const estSeconds = Math.ceil(result.count / 5);
+  const mins = Math.floor(estSeconds / 60);
+  const secs = estSeconds % 60;
+  const estText = mins > 0 ? `~${mins}m ${secs}s (±5 foto/detik)` : `~${secs}s (±5 foto/detik)`;
+  document.getElementById('scanMeta').textContent = result.count > 0 ? estText : 'Estimasi awal (~5 foto/detik + preflight)';
+
+  // Preview the auto-detected date/time (from the first matching file's
+  // EXIF) in the disabled Tanggal/Waktu fields, so it's clear what will be
+  // used per-photo unless "Tanggal custom" is turned on.
+  if (result.count > 0 && !document.getElementById('customDate')?.checked) {
+    const firstFiles = await window.api.listFiles(currentFolder, currentMode, recursive);
+    if (firstFiles.length > 0) {
+      const exifRes = await window.api.getExifDate(firstFiles[0].path);
+      if (exifRes.ok) {
+        const d = new Date(exifRes.iso);
+        document.getElementById('uploadDate').value = d.toISOString().slice(0, 10);
+        document.getElementById('uploadTime').value = d.toTimeString().slice(0, 5);
+      }
+    }
+  }
+}
+
+document.getElementById('subfolderToggle')?.addEventListener('change', () => {
+  if (currentFolder) scanCurrentFolder();
+});
+
+// ---------- Preview toggle ----------
+document.getElementById('previewToggle').addEventListener('change', async (e) => {
+  const box = document.getElementById('allContentBox');
+  if (!e.target.checked) {
+    box.textContent = 'Preview mati — nyalakan toggle "Tampilkan thumbnail" untuk lihat foto';
+    return;
+  }
+  if (!currentFolder) {
+    box.textContent = 'Pilih folder dulu untuk melihat isi.';
+    e.target.checked = false;
+    return;
+  }
+  box.textContent = 'Memuat daftar file…';
+  const files = await window.api.listFiles(currentFolder, currentMode);
+  scannedFiles = files;
+  box.innerHTML = '';
+  const toShow = files.slice(0, 60);
+  toShow.forEach((f) => {
+    const div = document.createElement('div');
+    div.className = 'thumb thumb-loading';
+    div.textContent = f.name.length > 14 ? f.name.slice(0, 12) + '…' : f.name;
+    div.dataset.path = f.path;
+    box.appendChild(div);
+  });
+  if (files.length > 60) {
+    const more = document.createElement('div');
+    more.className = 'thumb';
+    more.textContent = `+${files.length - 60} lagi`;
+    box.appendChild(more);
+  }
+
+  // Load real image thumbnails asynchronously, a few at a time, so the UI
+  // doesn't block while sharp processes potentially dozens of files.
+  const thumbDivs = Array.from(box.querySelectorAll('.thumb-loading'));
+  const CONCURRENCY = 4;
+  let idx = 0;
+  async function loadNext() {
+    while (idx < thumbDivs.length) {
+      const div = thumbDivs[idx++];
+      const res = await window.api.getThumbnail(div.dataset.path);
+      if (res.ok) {
+        div.style.backgroundImage = `url(${res.dataUrl})`;
+        div.textContent = '';
+        div.classList.add('thumb-image');
+      }
+      div.classList.remove('thumb-loading');
+    }
+  }
+  await Promise.all(Array.from({ length: CONCURRENCY }, loadNext));
+});
+
+document.getElementById('customDate')?.addEventListener('change', (e) => {
+  document.getElementById('uploadDate').disabled = !e.target.checked;
+  document.getElementById('uploadTime').disabled = !e.target.checked;
+});
+
+// ---------- Presets (price + FotoTree, persisted to disk) ----------
+let presets = {};
+const presetSelect = document.getElementById('presetSelect');
+
+async function loadPresetsFromDisk() {
+  presets = await window.api.loadPresets();
+  Object.keys(presets).forEach((name) => {
+    const opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = name;
+    presetSelect.appendChild(opt);
+  });
+}
+loadPresetsFromDisk();
+
+document.getElementById('savePresetBtn')?.addEventListener('click', () => {
+  document.getElementById('presetNameRow').style.display = 'flex';
+  document.getElementById('presetNameInput').value = '';
+  document.getElementById('presetNameInput').focus();
+});
+
+document.getElementById('presetNameCancelBtn')?.addEventListener('click', () => {
+  document.getElementById('presetNameRow').style.display = 'none';
+});
+
+document.getElementById('presetNameConfirmBtn')?.addEventListener('click', () => {
+  const name = document.getElementById('presetNameInput').value.trim();
+  if (!name) return;
+  presets[name] = {
+    basePrice: document.getElementById('basePrice').value,
+    fototree: document.getElementById('fototree').value,
+    tagId: selectedFototreeTagId,
+    location: selectedFototreeLocation,
+  };
+  if (![...presetSelect.options].some((o) => o.value === name)) {
+    const opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = name;
+    presetSelect.appendChild(opt);
+  }
+  presetSelect.value = name;
+  document.getElementById('presetNameRow').style.display = 'none';
+  window.api.savePresets(presets);
+});
+
+document.getElementById('presetNameInput')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') document.getElementById('presetNameConfirmBtn').click();
+  if (e.key === 'Escape') document.getElementById('presetNameCancelBtn').click();
+});
+
+document.getElementById('deletePresetBtn')?.addEventListener('click', () => {
+  const name = presetSelect.value;
+  if (!name || !presets[name]) return;
+  delete presets[name];
+  [...presetSelect.options].forEach((o) => { if (o.value === name) o.remove(); });
+  presetSelect.value = '';
+  window.api.savePresets(presets);
+});
+
+presetSelect?.addEventListener('change', () => {
+  const p = presets[presetSelect.value];
+  if (!p) return;
+  document.getElementById('basePrice').value = p.basePrice;
+  document.getElementById('fototree').value = p.fototree;
+  selectedFototreeTagId = p.tagId;
+  selectedFototreeLocation = p.location;
+});
+
+// ---------- Tree Analyzer ----------
+let treeListIsHistory = false;
+
+function selectTreeCard(item, row) {
+  const listPanel = document.getElementById('treeListPanel');
+  document.querySelectorAll('.tree-card-row.active').forEach((r) => r.classList.remove('active'));
+  if (!treeListIsHistory) {
+    // For fresh search results, drop the other recommendations once one is picked.
+    Array.from(listPanel.children).forEach((child) => {
+      if (child !== row) child.remove();
+    });
+  }
+  row.classList.add('active');
+  renderTreeDetail(item);
+}
+
+function buildTreeCardRow(item, metaText) {
+  const row = document.createElement('div');
+  row.className = 'tree-card-row';
+  row.innerHTML = `
+    <img class="tree-card-thumb" src="${item.url || ''}" alt="" onerror="this.style.visibility='hidden'" />
+    <div class="tree-card-info">
+      <div class="tree-card-name">${item.name}${item.status === 'VERIFIED' ? ' <span class="verified-check" title="Verified">✓</span>' : ''}</div>
+      <div class="tree-card-meta">${metaText}</div>
+    </div>
+    <button class="btn btn-danger-outline btn-sm tree-card-delete-btn">Hapus</button>
+  `;
+  row.addEventListener('click', (e) => {
+    if (e.target.closest('.tree-card-delete-btn')) return; // let the delete button handle its own click
+    selectTreeCard(item, row);
+  });
+  row.querySelector('.tree-card-delete-btn').addEventListener('click', async (e) => {
+    e.stopPropagation();
+    await window.api.removeTreeScan(item.id);
+    row.remove();
+  });
+  return row;
+}
+
+async function runTreeSearch() {
+  const q = document.getElementById('treeSearchInput').value.trim();
+  const listPanel = document.getElementById('treeListPanel');
+  if (q.length < 3) {
+    listPanel.innerHTML = '<div class="empty-hint">Ketik minimal 3 huruf untuk mencari event.</div>';
+    return;
+  }
+  treeListIsHistory = false;
+  listPanel.innerHTML = '<div class="empty-hint">Mencari…</div>';
+  const token = document.getElementById('apiToken')?.value || '';
+  const res = await window.api.fotoyuSearchFototree(q, token);
+  if (!res.ok) {
+    listPanel.innerHTML = `<div class="empty-hint">${res.error}</div>`;
+    return;
+  }
+  if (res.items.length === 0) {
+    listPanel.innerHTML = '<div class="empty-hint">Tidak ada event yang cocok.</div>';
+    return;
+  }
+  listPanel.innerHTML = '';
+  res.items.forEach((item) => {
+    const metaText = (item.location && item.location.name) || '';
+    listPanel.appendChild(buildTreeCardRow(item, metaText));
+  });
+}
+
+async function showTreeHistory() {
+  const listPanel = document.getElementById('treeListPanel');
+  treeListIsHistory = true;
+  listPanel.innerHTML = '<div class="empty-hint">Memuat riwayat…</div>';
+  const history = await window.api.listTreeScans();
+  if (!history || history.length === 0) {
+    listPanel.innerHTML = '<div class="empty-hint">Belum ada riwayat scan.<br/>Cari event di atas untuk mulai.</div>';
+    return;
+  }
+  listPanel.innerHTML = '';
+  history.forEach((entry) => {
+    const item = entry.item || { name: entry.treeId, id: entry.treeId };
+    const scannedAtText = new Date(entry.scannedAt).toLocaleDateString('id-ID');
+    const metaText = `${entry.sellers.length} sellers · di-scan ${scannedAtText}`;
+    listPanel.appendChild(buildTreeCardRow(item, metaText));
+  });
+}
+
+function renderTreeDetail(item) {
+  const panel = document.getElementById('treeDetailPanel');
+  panel.innerHTML = `
+    <div class="tree-detail-content">
+      <div class="tree-detail-header">
+        <img class="tree-detail-thumb" src="${item.url || ''}" alt="" onerror="this.style.visibility='hidden'" />
+        <div class="tree-detail-header-info">
+          <h3>${item.name}${item.status === 'VERIFIED' ? ' <span class="verified-check" title="Verified">✓</span>' : ''}</h3>
+          <div class="tree-detail-badges">
+            <span>📍 ${(item.location && item.location.name) || '—'}</span>
+            <span id="treeSellerCountBadge">👥 —</span>
+          </div>
+        </div>
+        <div class="tree-detail-header-actions">
+          <button class="btn btn-primary btn-sm" id="scanSellersBtn">Scan Seller</button>
+          <button class="btn btn-outline btn-sm" id="exportSellersBtn" style="display:none;">Export CSV</button>
+        </div>
+      </div>
+
+      <div class="tree-detail-meta-row">
+        <span>Status: ${item.status === 'VERIFIED' ? 'Terverifikasi' : item.status === 'NON_PUBLIC' ? 'Tidak Publik' : item.status === 'PUBLIC' ? 'Publik' : (item.status || '—')}</span>
+        <span id="treeTotalPhotosBadge">Total foto: Memuat…</span>
+        <span id="sellerScanStatus" class="hint-text"></span>
+      </div>
+
+      <input type="text" id="sellerFilterInput" class="seller-filter-input" placeholder="Filter nama atau username…" style="display:none;" />
+      <div id="sellerTableWrap"></div>
+    </div>
+  `;
+
+  let lastScanTotal = null;
+  let currentSellers = [];
+
+  // Fetch full detail (for count_memory / total photo count)
+  (async () => {
+    const token = document.getElementById('apiToken')?.value || '';
+    const res = await window.api.fotoyuTreeDetail(item.id, token);
+    const badge = document.getElementById('treeTotalPhotosBadge');
+    if (!badge) return; // user navigated away
+    if (res.ok && res.detail) {
+      lastScanTotal = res.detail.count_memory;
+      badge.textContent = `Total foto: ${(res.detail.count_memory || 0).toLocaleString('id-ID')}`;
+    } else {
+      badge.textContent = 'Total foto: —';
+    }
+  })();
+
+  function renderSellerTable(sellers, total, extraStatus) {
+    currentSellers = sellers;
+    const statusEl = document.getElementById('sellerScanStatus');
+    const wrap = document.getElementById('sellerTableWrap');
+    const filterInput = document.getElementById('sellerFilterInput');
+    if (!statusEl || !wrap) return;
+    statusEl.textContent = `${sellers.length} seller · ${total.toLocaleString('id-ID')} foto terindeks${extraStatus || ''}`;
+    document.getElementById('treeSellerCountBadge').textContent = `👥 ${sellers.length} sellers`;
+    filterInput.style.display = 'block';
+    filterInput.value = '';
+    drawSellerRows(sellers);
+
+    const exportBtn = document.getElementById('exportSellersBtn');
+    exportBtn.style.display = 'inline-block';
+    exportBtn.onclick = () => {
+      const csvRows = [['#', 'Username', 'Leaves', '%'].join(',')];
+      sellers.forEach((s, i) => csvRows.push([i + 1, s.username, s.count, s.percent.toFixed(1)].join(',')));
+      const blob = new Blob([csvRows.join('\n')], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${item.alias || item.name}-sellers.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    };
+  }
+
+  function drawSellerRows(sellers) {
+    const wrap = document.getElementById('sellerTableWrap');
+    if (!wrap) return;
+    const rowsHtml = sellers.map((s, i) => `
+      <tr class="seller-row-clickable" data-username="${s.username}">
+        <td>#${i + 1}</td>
+        <td><img class="seller-avatar" src="${s.photo || ''}" alt="" onerror="this.style.visibility='hidden'" /></td>
+        <td>${s.username}</td>
+        <td>${s.count.toLocaleString('id-ID')}</td>
+        <td>${s.percent.toFixed(1)}%</td>
+      </tr>
+    `).join('');
+    wrap.innerHTML = `
+      <table class="table seller-table">
+        <thead><tr><th>#</th><th></th><th>Username</th><th>Leaves</th><th>%</th></tr></thead>
+        <tbody>${rowsHtml || '<tr><td colspan="5" class="empty-hint">Tidak ada yang cocok.</td></tr>'}</tbody>
+      </table>
+    `;
+    wrap.querySelectorAll('.seller-row-clickable').forEach((tr) => {
+      tr.addEventListener('click', () => {
+        const seller = sellers.find((s) => s.username === tr.dataset.username);
+        if (seller) openSellerGallery(seller);
+      });
+    });
+  }
+
+  function openSellerGallery(seller) {
+    let overlay = document.getElementById('sellerGalleryOverlay');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.id = 'sellerGalleryOverlay';
+      overlay.className = 'gallery-overlay';
+      document.body.appendChild(overlay);
+      overlay.addEventListener('click', (e) => {
+        if (e.target === overlay) overlay.classList.remove('open');
+      });
+    }
+    const photos = seller.photos || [];
+    let gridHtml;
+    if (photos.length === 0 && seller.count > 0) {
+      gridHtml = `<p class="empty-hint" style="grid-column:1/-1;">Data foto belum tersimpan untuk hasil scan ini (dibuat sebelum fitur galeri ada). Klik "Scan Ulang" di atas untuk memuat galerinya.</p>`;
+    } else {
+      // Show ALL photos (scrollable grid); lazy-loading keeps this light
+      // since the browser only fetches images as they scroll into view.
+      gridHtml = photos.map((url) => `<img class="gallery-thumb" src="${url}" loading="lazy" alt="" />`).join('');
+    }
+    overlay.innerHTML = `
+      <div class="gallery-card">
+        <div class="gallery-header">
+          <h3>${seller.username} · ${seller.count.toLocaleString('id-ID')} leaves</h3>
+          <button class="gallery-close" id="sellerGalleryCloseBtn">✕</button>
+        </div>
+        <div class="gallery-grid" id="sellerGalleryGrid">${gridHtml}</div>
+      </div>
+    `;
+    document.getElementById('sellerGalleryCloseBtn').addEventListener('click', () => overlay.classList.remove('open'));
+    document.getElementById('sellerGalleryGrid')?.querySelectorAll('.gallery-thumb').forEach((img) => {
+      img.addEventListener('click', () => openLightbox(img.src));
+    });
+    overlay.classList.add('open');
+  }
+
+  function openLightbox(src) {
+    let lightbox = document.getElementById('photoLightbox');
+    if (!lightbox) {
+      lightbox = document.createElement('div');
+      lightbox.id = 'photoLightbox';
+      lightbox.className = 'lightbox-overlay';
+      lightbox.innerHTML = `
+        <button class="lightbox-close" id="lightboxCloseBtn">✕</button>
+        <img id="lightboxImg" class="lightbox-img" src="" alt="" />
+      `;
+      document.body.appendChild(lightbox);
+      lightbox.addEventListener('click', (e) => {
+        if (e.target === lightbox) lightbox.classList.remove('open');
+      });
+      document.getElementById('lightboxCloseBtn').addEventListener('click', () => lightbox.classList.remove('open'));
+    }
+    document.getElementById('lightboxImg').src = src;
+    lightbox.classList.add('open');
+  }
+
+  document.getElementById('sellerFilterInput')?.addEventListener('input', (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    const filtered = q ? currentSellers.filter((s) => s.username.toLowerCase().includes(q)) : currentSellers;
+    drawSellerRows(filtered);
+  });
+
+  // Load a previously-saved scan for this tree, if any, so we don't force a
+  // rescan every time the app is reopened.
+  (async () => {
+    const cached = await window.api.loadTreeScan(item.id);
+    if (!cached) return;
+    const scannedAtText = new Date(cached.scannedAt).toLocaleString('id-ID');
+    renderSellerTable(cached.sellers, cached.total, ` · terakhir di-scan ${scannedAtText}`);
+    const btn = document.getElementById('scanSellersBtn');
+    if (btn) btn.textContent = 'Scan Ulang';
+  })();
+
+  document.getElementById('scanSellersBtn')?.addEventListener('click', async () => {
+    const statusEl = document.getElementById('sellerScanStatus');
+    const wrap = document.getElementById('sellerTableWrap');
+    const btn = document.getElementById('scanSellersBtn');
+    btn.disabled = true;
+    statusEl.textContent = '';
+    wrap.innerHTML = `
+      <div class="scan-progress-circle-wrap">
+        <svg class="scan-progress-ring" viewBox="0 0 120 120">
+          <circle class="scan-ring-track" cx="60" cy="60" r="52"></circle>
+          <circle id="scanRingFill" class="scan-ring-fill" cx="60" cy="60" r="52"></circle>
+        </svg>
+        <div class="scan-ring-label">
+          <div id="scanRingCount">0</div>
+          <div class="scan-ring-sub">foto dipindai</div>
+        </div>
+      </div>
+    `;
+
+    const token = document.getElementById('apiToken')?.value || '';
+    const res = await window.api.fotoyuTreeScanSellers(item.id, token, lastScanTotal);
+    btn.disabled = false;
+
+    if (!res.ok) {
+      statusEl.textContent = `Gagal memindai: ${res.error || ''}`;
+      wrap.innerHTML = '';
+      return;
+    }
+    renderSellerTable(res.sellers, res.total, res.cancelled ? ' (dihentikan)' : '');
+    btn.textContent = 'Scan Ulang';
+
+    // Auto-save (with item metadata) so this shows up in Riwayat and doesn't
+    // need rescanning next time the app opens.
+    if (!res.cancelled) window.api.saveTreeScan(item.id, item, res.sellers, res.total);
+  });
+}
+
+const SCAN_RING_CIRCUMFERENCE = 326.7256;
+
+window.api.onTreeScanProgress((data) => {
+  const ring = document.getElementById('scanRingFill');
+  const countEl = document.getElementById('scanRingCount');
+  if (!ring || !countEl) return;
+  const pct = data.expectedTotal ? Math.min(100, (data.fetched / data.expectedTotal) * 100) : 0;
+  ring.style.strokeDashoffset = SCAN_RING_CIRCUMFERENCE - (pct / 100) * SCAN_RING_CIRCUMFERENCE;
+  countEl.textContent = data.expectedTotal
+    ? `${data.fetched.toLocaleString('id-ID')} / ${data.expectedTotal.toLocaleString('id-ID')}`
+    : data.fetched.toLocaleString('id-ID');
+});
+
+document.getElementById('treeHistoryBtn')?.addEventListener('click', showTreeHistory);
+
+document.getElementById('treeSearchBtn')?.addEventListener('click', runTreeSearch);
+document.getElementById('treeSearchInput')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') runTreeSearch();
+});
+let treeSearchDebounce = null;
+document.getElementById('treeSearchInput')?.addEventListener('input', () => {
+  clearTimeout(treeSearchDebounce);
+  treeSearchDebounce = setTimeout(runTreeSearch, 350);
+});
+
+// ---------- Analytics ----------
+// ---------- Dashboard: Event Terpopuler (top events by recent sales) ----------
+async function loadTopEvents() {
+  const box = document.getElementById('eventTerpopulerBox');
+  const statusEl = document.getElementById('topEventsStatus');
+  const btn = document.getElementById('loadTopEventsBtn');
+  const token = document.getElementById('apiToken')?.value || '';
+  btn.disabled = true;
+  box.textContent = '';
+  box.style.display = 'block';
+  statusEl.textContent = 'Mengambil sampel penjualan terbaru…';
+
+  const res = await window.api.fotoyuTopEventsBySales(token);
+  btn.disabled = false;
+
+  if (!res.ok) {
+    statusEl.textContent = '';
+    box.style.display = 'flex';
+    box.textContent = `Gagal memuat: ${res.error || ''}`;
+    return;
+  }
+  if (res.events.length === 0) {
+    statusEl.textContent = '';
+    box.style.display = 'flex';
+    box.textContent = 'Belum ada penjualan yang tercatat.';
+    return;
+  }
+  statusEl.textContent = `Berdasarkan ${res.sampledCount.toLocaleString('id-ID')} penjualan terbaru`;
+  box.style.display = 'block';
+  box.innerHTML = res.events.map((ev, i) => `
+    <div class="top-event-row">
+      <span class="top-event-rank">#${i + 1}</span>
+      <span class="top-event-name">${ev.name}</span>
+      <span class="top-event-count">${ev.count.toLocaleString('id-ID')} terjual</span>
+    </div>
+  `).join('');
+}
+
+document.getElementById('loadTopEventsBtn')?.addEventListener('click', loadTopEvents);
+
+window.api.onTopEventsProgress((data) => {
+  const statusEl = document.getElementById('topEventsStatus');
+  if (statusEl) statusEl.textContent = `Memeriksa detail… ${data.checked}/${data.total}`;
+});
+
+async function renderAnalytics() {
+  const active = accounts.find((a) => a.active);
+  const badge = document.getElementById('analyticsAccountBadge');
+  if (!badge) return;
+  if (!active) {
+    badge.innerHTML = '<span class="hint-text">Belum login</span>';
+    return;
+  }
+  badge.innerHTML = `
+    <span class="dot"></span>
+    <span class="analytics-account-name">${active.name}</span>
+    <span class="analytics-account-sold">Total terjual: …</span>
+  `;
+
+  const token = document.getElementById('apiToken')?.value || '';
+  const res = await window.api.fotoyuCreationsCounts(null, token);
+  const soldEl = badge.querySelector('.analytics-account-sold');
+  if (soldEl) {
+    soldEl.textContent = res.ok && res.counts ? `Total terjual: ${res.counts.total_sold.toLocaleString('id-ID')}` : 'Total terjual: —';
+  }
+}
+
+function resetAnalyticsPhotoState() {
+  analyticsCurrentDate = null;
+  const grid = document.getElementById('analyticsPhotoGrid');
+  const statsRow = document.getElementById('analyticsStatsRow');
+  const roboyuRow = document.getElementById('analyticsRoboyuRow');
+  const summaryGrid = document.getElementById('analyticsSummaryGrid');
+  const summaryStatus = document.getElementById('analyticsSummaryStatus');
+  if (grid) grid.innerHTML = 'Pilih tanggal lalu klik "Muat" untuk melihat foto kamu di tanggal itu.';
+  if (statsRow) { statsRow.style.display = 'none'; statsRow.innerHTML = ''; }
+  if (roboyuRow) { roboyuRow.style.display = 'none'; roboyuRow.innerHTML = ''; }
+  if (summaryGrid) summaryGrid.innerHTML = '';
+  if (summaryStatus) summaryStatus.textContent = '';
+}
+
+// ---------- Analisa Fotomu (own creations browser) ----------
+let analyticsCurrentPage = 1;
+let analyticsCurrentDate = null;
+
+function todayISODate() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+const analyticsDateInput = document.getElementById('analyticsDateInput');
+if (analyticsDateInput) analyticsDateInput.value = todayISODate();
+
+async function loadAnalyticsDate() {
+  const date = document.getElementById('analyticsDateInput').value;
+  if (!date) return;
+  analyticsCurrentDate = date;
+  analyticsCurrentPage = 1;
+  const token = document.getElementById('apiToken')?.value || '';
+  const statsRow = document.getElementById('analyticsStatsRow');
+  const grid = document.getElementById('analyticsPhotoGrid');
+  grid.textContent = 'Memuat…';
+  statsRow.style.display = 'none';
+
+  const countsRes = await window.api.fotoyuCreationsCounts(date, token);
+  if (countsRes.ok && countsRes.counts) {
+    const c = countsRes.counts;
+    statsRow.style.display = 'grid';
+    statsRow.innerHTML = `
+      <div class="stat-card-v2"><div class="sc-icon sc-icon-cyan">↑</div><div><div class="sc-value">${(c.total_data || 0).toLocaleString('id-ID')}</div><div class="sc-label">Total foto</div></div></div>
+      <div class="stat-card-v2"><div class="sc-icon sc-icon-green">✓</div><div><div class="sc-value">${(c.total_available || 0).toLocaleString('id-ID')}</div><div class="sc-label">Tersedia</div></div></div>
+      <div class="stat-card-v2"><div class="sc-icon sc-icon-yellow">✔</div><div><div class="sc-value">…</div><div class="sc-label">Terkonfirmasi</div></div></div>
+      <div class="stat-card-v2"><div class="sc-icon sc-icon-neutral">₨</div><div><div class="sc-value">${(c.total_sold || 0).toLocaleString('id-ID')}</div><div class="sc-label">Terjual</div></div></div>
+    `;
+  }
+
+  await loadAnalyticsPage();
+}
+
+async function fetchAllCreationsForDate(date, token, filter, onBatch) {
+  const PAGE_CONCURRENCY = 8;
+  let page = 1;
+  let keepGoing = true;
+  const items = [];
+
+  while (keepGoing) {
+    const batchPages = Array.from({ length: PAGE_CONCURRENCY }, (_, i) => page + i);
+    const results = await Promise.all(batchPages.map(async (p) => {
+      const res = await window.api.fotoyuCreationsList(date, p, token, filter);
+      return { page: p, res };
+    }));
+    results.sort((a, b) => a.page - b.page);
+
+    // IMPORTANT: only decide "no more pages" based on whether the LAST
+    // (highest-numbered) page in this batch was short/empty. With pages
+    // fetched in parallel, an earlier page in the batch can occasionally
+    // come back short/empty on its own (server-side hiccup, or the data
+    // for a page you just uploaded still settling) even though later
+    // pages in the same batch have real items. Stopping at that first
+    // short page — instead of checking the batch's actual last page —
+    // silently drops everything after it, which is how freshly-uploaded
+    // photos on a busy day (>20 photos, so more than one page) could go
+    // missing from "Analisa Fotomu" even though they uploaded fine.
+    let anyError = null;
+    for (const { res } of results) {
+      if (!res.ok) { anyError = res.error; break; }
+      items.push(...res.items);
+      if (onBatch && res.items.length > 0) onBatch(res.items);
+    }
+    if (anyError) return { ok: false, error: anyError, items };
+
+    const lastPageResult = results[results.length - 1];
+    const lastPageWasShort = lastPageResult.res.items.length < 20;
+    if (lastPageWasShort) {
+      keepGoing = false;
+    } else {
+      page += PAGE_CONCURRENCY;
+    }
+  }
+  return { ok: true, items };
+}
+
+let analyticsLoadedPhotos = [];
+
+async function loadAnalyticsPage() {
+  const token = document.getElementById('apiToken')?.value || '';
+  const grid = document.getElementById('analyticsPhotoGrid');
+  const roboyuRow = document.getElementById('analyticsRoboyuRow');
+  const statsRow = document.getElementById('analyticsStatsRow');
+  const statusEl = document.getElementById('analyticsLoadStatus');
+  grid.innerHTML = 'Menghitung statistik…';
+  if (roboyuRow) roboyuRow.style.display = 'none';
+  analyticsLoadedPhotos = [];
+
+  let loadedCount = 0;
+  const updateStatus = () => {
+    if (statusEl) statusEl.textContent = `Menghitung… ${loadedCount.toLocaleString('id-ID')} foto sejauh ini`;
+  };
+  updateStatus();
+
+  // We only need the data to compute stats here - thumbnails are rendered
+  // on demand when the person clicks a stat card, so this stays light even
+  // for dates with thousands of photos.
+  const onBatch = (items) => {
+    loadedCount += items.length;
+    updateStatus();
+  };
+
+  // Fetch "available" and "sold" separately (accurate purchase_status per
+  // item), since the counts endpoint's total_sold isn't reliable per-date.
+  const [availableRes, soldRes] = await Promise.all([
+    fetchAllCreationsForDate(analyticsCurrentDate, token, 'available', onBatch),
+    fetchAllCreationsForDate(analyticsCurrentDate, token, 'sold', onBatch),
+  ]);
+  if (!availableRes.ok) {
+    grid.textContent = `Gagal memuat: ${availableRes.error || ''}`;
+    return;
+  }
+
+  const allPhotos = [...availableRes.items, ...(soldRes.ok ? soldRes.items : [])];
+  analyticsLoadedPhotos = allPhotos;
+
+  if (allPhotos.length === 0) {
+    grid.textContent = 'Tidak ada foto di tanggal ini.';
+    return;
+  }
+  grid.innerHTML = 'Klik salah satu kartu statistik di atas untuk melihat fotonya.';
+
+  // Update the 4-card summary row with accurate, self-computed numbers -
+  // each card is clickable and filters the grid below to just that group.
+  if (statsRow) {
+    const soldCount = allPhotos.filter((p) => p.purchase_status === 'sold').length;
+    const availableCount = allPhotos.filter((p) => p.purchase_status === 'available').length;
+    const confirmedCount = allPhotos.filter((p) => (p.confirmed_count || 0) > 0).length;
+    statsRow.innerHTML = `
+      <button class="stat-card-v2 stat-card-clickable" data-filter="all"><div class="sc-icon sc-icon-cyan">↑</div><div><div class="sc-value">${allPhotos.length.toLocaleString('id-ID')}</div><div class="sc-label">Total foto</div></div></button>
+      <button class="stat-card-v2 stat-card-clickable" data-filter="available"><div class="sc-icon sc-icon-green">✓</div><div><div class="sc-value">${availableCount.toLocaleString('id-ID')}</div><div class="sc-label">Tersedia</div></div></button>
+      <button class="stat-card-v2 stat-card-clickable" data-filter="confirmed"><div class="sc-icon sc-icon-yellow">✔</div><div><div class="sc-value">${confirmedCount.toLocaleString('id-ID')}</div><div class="sc-label">Terkonfirmasi</div></div></button>
+      <button class="stat-card-v2 stat-card-clickable" data-filter="sold"><div class="sc-icon sc-icon-neutral">₨</div><div><div class="sc-value">${soldCount.toLocaleString('id-ID')}</div><div class="sc-label">Terjual</div></div></button>
+    `;
+    wireStatCardClicks(statsRow);
+  }
+
+  if (statusEl) statusEl.textContent = '';
+  if (allPhotos.length > 0) renderRoboyuStats(allPhotos);
+}
+
+const ANALYTICS_FILTERS = {
+  all: () => true,
+  available: (p) => p.purchase_status === 'available',
+  sold: (p) => p.purchase_status === 'sold',
+  confirmed: (p) => (p.confirmed_count || 0) > 0,
+  unconfirmed: (p) => (p.confirmed_count || 0) === 0,
+  accHigh: (p) => (p.found_count || 0) > 0,
+  accLow: (p) => (p.found_count_low || 0) > 0,
+  undetected: (p) => (p.face_count || 0) === 0,
+  pending: (p) => !p.is_robofind_done,
+};
+
+function wireStatCardClicks(container) {
+  container.querySelectorAll('.stat-card-clickable').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      container.querySelectorAll('.stat-card-clickable').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      const filterFn = ANALYTICS_FILTERS[btn.dataset.filter] || ANALYTICS_FILTERS.all;
+      renderFilteredAnalyticsPhotos(analyticsLoadedPhotos.filter(filterFn));
+    });
+  });
+}
+
+function renderFilteredAnalyticsPhotos(photos) {
+  const grid = document.getElementById('analyticsPhotoGrid');
+  if (!grid) return;
+  if (photos.length === 0) {
+    grid.innerHTML = 'Tidak ada foto yang cocok dengan kategori ini.';
+    return;
+  }
+  grid.innerHTML = '';
+  photos.forEach((photo) => {
+    const div = document.createElement('div');
+    div.className = 'thumb analytics-thumb';
+    div.style.backgroundImage = `url(${photo.url || ''})`;
+    div.title = photo.title || '';
+    div.addEventListener('click', () => openPhotoDetail(photo.content_id));
+    grid.appendChild(div);
+  });
+}
+
+function renderRoboyuStats(photos) {
+  const roboyuRow = document.getElementById('analyticsRoboyuRow');
+  if (!roboyuRow) return;
+
+  const total = photos.length;
+  const totalConfirmSum = photos.reduce((sum, p) => sum + (p.confirmed_count || 0), 0);
+  const fotoTerkonfirm = photos.filter((p) => (p.confirmed_count || 0) > 0).length;
+  const belumKonfirm = total - fotoTerkonfirm;
+  const akurasiTinggi = photos.filter((p) => (p.found_count || 0) > 0).length;
+  const akurasiRendah = photos.filter((p) => (p.found_count_low || 0) > 0).length;
+  const tidakTerdeteksi = photos.filter((p) => (p.face_count || 0) === 0).length;
+  const roboyuPending = photos.filter((p) => !p.is_robofind_done).length;
+  const totalSold = photos.filter((p) => p.purchase_status === 'sold').length;
+
+  const pct = (n) => total > 0 ? ((n / total) * 100).toFixed(1) : '0.0';
+
+  roboyuRow.style.display = 'grid';
+  roboyuRow.innerHTML = `
+    <button class="stat-card-v2 stat-card-clickable" data-filter="all"><div><div class="sc-value">${total.toLocaleString('id-ID')}</div><div class="sc-label">Total Foto</div><div class="sc-sub">${totalSold} terjual</div></div></button>
+    <button class="stat-card-v2 stat-card-clickable" data-filter="confirmed"><div><div class="sc-value" style="color:var(--green);">${fotoTerkonfirm.toLocaleString('id-ID')}</div><div class="sc-label">Foto Terkonfirm</div><div class="sc-sub">${pct(fotoTerkonfirm)}% foto</div></div></button>
+    <button class="stat-card-v2 stat-card-clickable" data-filter="confirmed"><div><div class="sc-value" style="color:var(--green);">${totalConfirmSum.toLocaleString('id-ID')}</div><div class="sc-label">Total Konfirm</div><div class="sc-sub">jumlah semua konfirmasi</div></div></button>
+    <button class="stat-card-v2 stat-card-clickable" data-filter="unconfirmed"><div><div class="sc-value" style="color:var(--yellow, #eab308);">${belumKonfirm.toLocaleString('id-ID')}</div><div class="sc-label">Belum Konfirm</div><div class="sc-sub">belum ada konfirmasi</div></div></button>
+    <button class="stat-card-v2 stat-card-clickable" data-filter="accHigh"><div><div class="sc-value" style="color:var(--cyan);">${akurasiTinggi.toLocaleString('id-ID')}</div><div class="sc-label">Akurasi &gt; 5</div><div class="sc-sub">jumlah foto akurasi &gt; 5</div></div></button>
+    <button class="stat-card-v2 stat-card-clickable" data-filter="accLow"><div><div class="sc-value" style="color:var(--yellow, #eab308);">${akurasiRendah.toLocaleString('id-ID')}</div><div class="sc-label">Akurasi &lt; 5</div><div class="sc-sub">jumlah foto akurasi &lt; 5</div></div></button>
+    <button class="stat-card-v2 stat-card-clickable" data-filter="undetected"><div><div class="sc-value" style="color:var(--red);">${tidakTerdeteksi.toLocaleString('id-ID')}</div><div class="sc-label">Foto Tidak Terdeteksi</div><div class="sc-sub">${pct(tidakTerdeteksi)}% dari total foto</div></div></button>
+    <button class="stat-card-v2 stat-card-clickable" data-filter="pending"><div><div class="sc-value">${roboyuPending.toLocaleString('id-ID')}</div><div class="sc-label">RoboYu Tertunda</div><div class="sc-sub">RoboYu belum selesai memproses</div></div></button>
+  `;
+  wireStatCardClicks(roboyuRow);
+}
+
+document.getElementById('analyticsLoadBtn')?.addEventListener('click', loadAnalyticsDate);
+
+document.getElementById('analyticsSummaryLoadBtn')?.addEventListener('click', async () => {
+  const days = parseInt(document.getElementById('analyticsRangeSelect').value, 10) || 30;
+  const token = document.getElementById('apiToken')?.value || '';
+  const statusEl = document.getElementById('analyticsSummaryStatus');
+  const grid = document.getElementById('analyticsSummaryGrid');
+  const btn = document.getElementById('analyticsSummaryLoadBtn');
+  btn.disabled = true;
+  grid.innerHTML = '';
+
+  // Build the list of dates to check, then fetch counts for each - a few
+  // at a time in parallel so it doesn't take forever for a 90-day range.
+  const dates = [];
+  const today = new Date();
+  for (let i = 0; i < days; i++) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - i);
+    dates.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+  }
+
+  const BATCH = 6;
+  let checked = 0;
+  const results = [];
+  for (let i = 0; i < dates.length; i += BATCH) {
+    const batch = dates.slice(i, i + BATCH);
+    const batchResults = await Promise.all(batch.map(async (date) => {
+      const res = await window.api.fotoyuCreationsCounts(date, token);
+      return { date, counts: res.ok ? res.counts : null };
+    }));
+    results.push(...batchResults);
+    checked += batch.length;
+    statusEl.textContent = `Memeriksa… ${checked}/${dates.length} tanggal`;
+  }
+
+  const withPhotos = results.filter((r) => r.counts && r.counts.total_data > 0);
+  btn.disabled = false;
+  statusEl.textContent = `${withPhotos.length} tanggal ada foto (dari ${days} hari terakhir)`;
+
+  if (withPhotos.length === 0) {
+    grid.innerHTML = '<div class="empty-hint">Tidak ada foto di rentang tanggal ini.</div>';
+    return;
+  }
+  withPhotos.forEach(({ date, counts }) => {
+    const tile = document.createElement('button');
+    tile.className = 'date-tile';
+    const dateLabel = new Date(date).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+    tile.innerHTML = `
+      <div class="date-tile-count">${counts.total_data.toLocaleString('id-ID')}</div>
+      <div class="date-tile-date">${dateLabel}</div>
+      <div class="date-tile-sub">${counts.total_available.toLocaleString('id-ID')} tersedia</div>
+    `;
+    tile.addEventListener('click', () => {
+      document.getElementById('analyticsDateInput').value = date;
+      loadAnalyticsDate();
+    });
+    grid.appendChild(tile);
+  });
+});
+
+async function openPhotoDetail(contentId) {
+  const token = document.getElementById('apiToken')?.value || '';
+  let overlay = document.getElementById('photoDetailOverlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'photoDetailOverlay';
+    overlay.className = 'gallery-overlay';
+    document.body.appendChild(overlay);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) overlay.classList.remove('open');
+    });
+  }
+  overlay.innerHTML = `<div class="gallery-card photo-detail-card"><div class="gallery-header"><h3>Memuat…</h3></div></div>`;
+  overlay.classList.add('open');
+
+  const res = await window.api.fotoyuCreationDetails(contentId, token);
+  if (!res.ok) {
+    overlay.querySelector('.gallery-header h3').textContent = `Gagal memuat: ${res.error || ''}`;
+    return;
+  }
+  const d = res.detail;
+  const originalAt = d.original_at ? new Date(d.original_at).toLocaleString('id-ID') : '—';
+  const fototreeName = (d.tags && d.tags[0] && d.tags[0].name) || '—';
+  overlay.innerHTML = `
+    <div class="gallery-card photo-detail-card">
+      <div class="gallery-header">
+        <h3>${d.title || '—'}</h3>
+        <button class="gallery-close" id="photoDetailCloseBtn">✕</button>
+      </div>
+      <div class="photo-detail-body">
+        <img class="photo-detail-img" src="${d.url || ''}" alt="" />
+        <div class="photo-detail-info">
+          <div class="tree-detail-row"><span>FotoTree</span><span>${fototreeName}</span></div>
+          <div class="tree-detail-row"><span>Lokasi</span><span>${(d.location && d.location.name) || '—'}</span></div>
+          <div class="tree-detail-row"><span>Diambil</span><span>${originalAt}</span></div>
+          <div class="tree-detail-row"><span>Harga</span><span>${d.currency ? d.currency.symbol : ''} ${(d.price || 0).toLocaleString('id-ID')}</span></div>
+          <div class="tree-detail-row"><span>Resolusi</span><span>${d.resolution ? `${d.resolution.width} x ${d.resolution.height}` : '—'}, ${((d.size || 0) / 1024).toFixed(1)} KB</span></div>
+          <div class="tree-detail-row"><span>Status jual</span><span>${d.purchase_status === 'sold' ? 'Terjual' : d.purchase_status === 'available' ? 'Tersedia' : (d.purchase_status || '—')}</span></div>
+          <div class="tree-detail-row"><span>Status RoboYu</span><span>${d.robofind_status === 'processed' ? 'Selesai diproses' : (d.robofind_status || '—')} ${d.is_robofind_done ? '✅' : '⏳'}</span></div>
+          <div class="tree-detail-row"><span>Wajah terdeteksi</span><span>${d.face_count != null ? d.face_count : '—'}</span></div>
+
+          <div class="roboyu-found-row">
+            <div class="roboyu-found-stat">
+              <div class="roboyu-found-value">${d.found_count != null ? d.found_count : '—'}</div>
+              <div class="roboyu-found-label">Akurasi 5+</div>
+            </div>
+            <div class="roboyu-found-stat">
+              <div class="roboyu-found-value">${d.found_count_low != null ? d.found_count_low : '—'}</div>
+              <div class="roboyu-found-label">Akurasi 5-</div>
+            </div>
+            <div class="roboyu-found-stat">
+              <div class="roboyu-found-value">${d.confirmed_count != null ? d.confirmed_count : '—'}</div>
+              <div class="roboyu-found-label">Konfirm</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  document.getElementById('photoDetailCloseBtn').addEventListener('click', () => overlay.classList.remove('open'));
+}
+
+const loginOverlay = document.getElementById('loginOverlay');
+
+function updateLoginButtonLabel() {
+  const active = accounts.find((a) => a.active);
+  const btn = document.getElementById('openLoginBtn');
+  renderAnalytics();
+  resetAnalyticsPhotoState();
+  if (!btn) return;
+  if (active) {
+    btn.innerHTML = `<span class="dot"></span> ${active.name}`;
+    btn.disabled = true;
+    btn.classList.add('btn-account-label');
+  } else {
+    btn.textContent = 'Login akun';
+    btn.disabled = false;
+    btn.classList.remove('btn-account-label');
+  }
+}
+
+async function saveFotoyuSession(account) {
+  await window.api.saveSession(account);
+}
+
+async function tryAutoLogin() {
+  const sessions = await window.api.loadSessions();
+  if (!sessions.accounts || sessions.accounts.length === 0) return;
+
+  accounts = sessions.accounts.map((s) => ({
+    id: 'acc-' + s.username,
+    name: s.username,
+    status: 'tersimpan',
+    active: s.username === sessions.activeUsername,
+    avatarUrl: s.photo || null,
+    token: s.token,
+    currencyId: s.currencyId,
+  }));
+  // If nothing was marked active (edge case), default to the first one.
+  if (!accounts.some((a) => a.active) && accounts.length > 0) accounts[0].active = true;
+
+  applyActiveAccountToFields();
+  renderAccounts();
+  renderSidebarAccountChip();
+  updateLoginButtonLabel();
+}
+tryAutoLogin();
+
+function applyActiveAccountToFields() {
+  const active = accounts.find((a) => a.active);
+  if (!active) return;
+  const tokenField = document.getElementById('apiToken');
+  const currencyField = document.getElementById('currencyId');
+  if (tokenField) tokenField.value = active.token || '';
+  if (currencyField) currencyField.value = active.currencyId || '';
+}
+
+document.getElementById('openLoginBtn')?.addEventListener('click', () => {
+  loginOverlay.classList.add('open');
+});
+document.getElementById('loginCloseBtn')?.addEventListener('click', () => {
+  loginOverlay.classList.remove('open');
+});
+
+document.getElementById('loginSubmitBtn')?.addEventListener('click', async () => {
+  const identifier = document.getElementById('loginUsername').value.trim();
+  const password = document.getElementById('loginPassword').value;
+  const note = document.getElementById('loginNote');
+  const btn = document.getElementById('loginSubmitBtn');
+
+  if (!identifier || !password) {
+    note.textContent = 'Isi username/email dan password dulu.';
+    note.style.color = 'var(--red)';
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = 'Memproses…';
+  note.textContent = '';
+
+  const res = await window.api.fotoyuLogin(identifier, password);
+
+  btn.disabled = false;
+  btn.textContent = 'Login';
+
+  if (!res.ok) {
+    note.textContent = res.error;
+    note.style.color = 'var(--red)';
+    return;
+  }
+
+  // Auto-fill Settings with the token + currency_id from the login response.
+  const tokenField = document.getElementById('apiToken');
+  const currencyField = document.getElementById('currencyId');
+  if (tokenField) tokenField.value = res.account.token;
+  if (currencyField) currencyField.value = res.account.currencyId;
+
+  // Reflect the logged-in account in Accounts + sidebar chip.
+  const username = res.account.username || identifier;
+  accounts = accounts.filter((a) => a.name !== username); // replace if re-logging in
+  accounts.forEach((a) => (a.active = false));
+  accounts.push({
+    id: 'acc-' + username,
+    name: username,
+    status: 'Aktif',
+    active: true,
+    avatarUrl: res.account.photo || null,
+    token: res.account.token,
+    currencyId: res.account.currencyId,
+  });
+  renderAccounts();
+  renderSidebarAccountChip();
+
+  document.getElementById('loginPassword').value = '';
+  loginOverlay.classList.remove('open');
+  updateLoginButtonLabel();
+  saveFotoyuSession(res.account);
+});
+
+// ---------- Presets (kept in-memory; no preset UI in this layout, but the
+// FotoTree/date/price fields can still be saved/restored later if needed) ----------
+function collectConfig() {
+  return {
+    currency: 'IDR',
+    basePrice: document.getElementById('basePrice').value,
+    fototree: document.getElementById('fototree').value,
+    tagIds: selectedFototreeTagId ? [selectedFototreeTagId] : [],
+    fototreeLocation: selectedFototreeLocation,
+    uploadDate: document.getElementById('uploadDate')?.value || '',
+    uploadTime: document.getElementById('uploadTime')?.value || '',
+    customDate: document.getElementById('customDate')?.checked || false,
+    description: document.getElementById('description').value,
+    // Performance settings (from the Settings page):
+    compressWorkers: document.getElementById('compressWorkers')?.value || '4',
+    uploadWorkers: document.getElementById('uploadWorkers')?.value || '8',
+    compressQuality: document.getElementById('compressQuality')?.value || '82',
+    maxDimension: document.getElementById('maxDimension')?.value || '2500',
+    autoRetry: document.getElementById('autoRetry')?.checked ?? true,
+    retryCount: document.getElementById('retryCount')?.value || '2',
+    // FotoYu connection (from Settings):
+    token: document.getElementById('apiToken')?.value || '',
+    currencyId: document.getElementById('currencyId')?.value || '',
+  };
+}
+
+// ---------- Upload flow ----------
+const startBtn = document.getElementById('startUploadBtn');
+const pauseBtn = document.getElementById('pauseUploadBtn');
+const stopBtn = document.getElementById('stopUploadBtn');
+const logBox = document.getElementById('logBox');
+
+function log(msg) {
+  const line = document.createElement('div');
+  line.textContent = `[${new Date().toLocaleTimeString('id-ID')}] ${msg}`;
+  logBox.prepend(line);
+}
+
+startBtn.addEventListener('click', async () => {
+  if (!currentFolder) {
+    alert('Pilih source folder dulu.');
+    return;
+  }
+  const files = await window.api.listFiles(currentFolder, currentMode, document.getElementById('subfolderToggle')?.checked ?? true);
+  if (files.length === 0) {
+    alert('Tidak ada file yang cocok di folder ini.');
+    return;
+  }
+
+  startBtn.disabled = true;
+  document.getElementById('progressStatusText').textContent = `Kompres + upload 0 / ${files.length}`;
+  setProgressRing(0);
+  log(`Mulai batch: ${files.length} file dari ${currentFolder}`);
+
+  const config = collectConfig();
+  const result = await window.api.startUpload(files, config);
+
+  startBtn.disabled = false;
+  document.getElementById('progressStatusText').textContent = result.cancelled
+    ? 'Dihentikan pengguna'
+    : 'Selesai';
+
+  if (result.bytesBefore) {
+    const savedPct = Math.round((1 - result.bytesAfter / result.bytesBefore) * 100);
+    const mbBefore = (result.bytesBefore / 1024 / 1024).toFixed(1);
+    const mbAfter = (result.bytesAfter / 1024 / 1024).toFixed(1);
+    log(`Kompres: ${mbBefore} MB → ${mbAfter} MB (hemat ${savedPct}%)`);
+  }
+  log(`Selesai: ${result.done} sukses, ${result.failed} gagal, ${result.dup} duplikat`);
+
+  const avgSpeed = parseFloat(document.getElementById('psKecepatan').textContent) || 0;
+  addSessionRow(currentFolder, files.length, result.done, result.failed, result.dup, avgSpeed);
+});
+
+pauseBtn.addEventListener('click', () => {
+  const paused = pauseBtn.textContent === 'Pause';
+  window.api.uploadControl(paused ? 'pause' : 'resume');
+  pauseBtn.textContent = paused ? 'Resume' : 'Pause';
+  log(paused ? 'Upload dijeda' : 'Upload dilanjutkan');
+});
+
+stopBtn.addEventListener('click', () => {
+  window.api.uploadControl('stop');
+  log('Menghentikan upload…');
+});
+
+function setProgressRing(pct) {
+  const clamped = Math.max(0, Math.min(100, pct));
+  document.getElementById('progressBarFill').style.width = clamped + '%';
+  document.getElementById('progressRingPct').textContent = clamped;
+}
+
+window.api.onCompressProgress((data) => {
+  // Compression now happens per-file right before its upload, so this is
+  // just used to track cumulative size savings for the end-of-run log.
+  window._lastCompressStats = data;
+});
+
+window.api.onFileStatus((data) => {
+  const icon = data.outcome === 'done' ? '✅' : data.outcome === 'dup' ? '♻️' : '❌';
+  const label = data.outcome === 'done' ? 'berhasil' : data.outcome === 'dup' ? 'duplikat' : 'gagal';
+  const retryTag = data.retry ? ` (percobaan ulang ke-${data.retry})` : '';
+  const reason = data.outcome === 'failed' && data.error ? ` — ${data.error}` : '';
+  log(`${icon} ${data.file} — ${label}${retryTag}${reason}`);
+});
+
+window.api.onRetryRound((data) => {
+  log(`🔁 Mencoba ulang ${data.count} file yang gagal (percobaan ke-${data.round})…`);
+});
+
+window.api.onRetryExhausted((data) => {
+  log(`⚠️ ${data.files.length} file TETAP gagal setelah semua percobaan ulang: ${data.files.join(', ')}`);
+});
+
+window.api.onUploadProgress((data) => {
+  const pct = Math.round((data.processed / data.total) * 100);
+  setProgressRing(pct);
+  document.getElementById('progressStatusText').textContent = `Kompres + upload ${data.processed} / ${data.total}`;
+  document.getElementById('psSelesai').textContent = data.done;
+  document.getElementById('psUpload').textContent = data.total - data.processed;
+  document.getElementById('psDup').textContent = data.dup;
+  document.getElementById('psGagal').textContent = data.failed;
+  document.getElementById('psKecepatan').textContent = data.speed + '/s';
+  document.getElementById('psEta').textContent = data.eta + 's';
+});
+
+// ---------- Accounts (local, in-memory demo data) ----------
+// NOTE: these are placeholder accounts for UI purposes only — no real login
+// or token exchange happens here. Wire this up to your own auth flow once
+// you have API details.
+let accounts = [];
+
+function renderAccounts() {
+  const list = document.getElementById('accountsList');
+  if (!list) return;
+  list.innerHTML = '';
+  if (accounts.length === 0) {
+    list.innerHTML = '<div class="empty-hint" style="padding:30px;">Belum ada akun tersambung. Klik "+ Tambah akun" untuk menambahkan.</div>';
+    return;
+  }
+  accounts.forEach((acc) => {
+    const row = document.createElement('div');
+    row.className = 'account-row' + (acc.active ? ' active' : '');
+    const avatarHtml = acc.avatarUrl
+      ? `<img src="${acc.avatarUrl}" class="account-avatar-img" alt="${acc.name}" />`
+      : `<div class="account-avatar">${acc.name.slice(0, 1).toUpperCase()}</div>`;
+    row.innerHTML = `
+      <div class="account-left">
+        ${avatarHtml}
+        <div>
+          <div class="account-uname">${acc.name}</div>
+          <div class="account-meta ${acc.active ? 'active-meta' : ''}">
+            ${acc.active ? '<span class="dot"></span> Aktif' : acc.status}
+          </div>
+        </div>
+      </div>
+      <div class="account-actions">
+        ${!acc.active ? `<button class="btn btn-outline btn-sm" data-use="${acc.id}">Pakai</button>` : ''}
+        <button class="btn btn-danger-outline btn-sm" data-del="${acc.id}">Hapus</button>
+      </div>
+    `;
+    list.appendChild(row);
+  });
+
+  list.querySelectorAll('[data-use]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.use;
+      accounts.forEach((a) => (a.active = a.id === id));
+      applyActiveAccountToFields();
+      const active = accounts.find((a) => a.id === id);
+      if (active) await window.api.setActiveSession(active.name);
+      renderAccounts();
+      renderSidebarAccountChip();
+      updateLoginButtonLabel();
+    });
+  });
+  list.querySelectorAll('[data-del]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.del;
+      const target = accounts.find((a) => a.id === id);
+      const wasActive = target?.active;
+      accounts = accounts.filter((a) => a.id !== id);
+      if (target) await window.api.removeSession(target.name);
+      if (wasActive) {
+        const tokenField = document.getElementById('apiToken');
+        const currencyField = document.getElementById('currencyId');
+        if (tokenField) tokenField.value = '';
+        if (currencyField) currencyField.value = '';
+        if (accounts.length > 0) {
+          accounts[0].active = true;
+          applyActiveAccountToFields();
+          await window.api.setActiveSession(accounts[0].name);
+        }
+      }
+      renderAccounts();
+      renderSidebarAccountChip();
+      updateLoginButtonLabel();
+    });
+  });
+}
+
+function renderSidebarAccountChip() {
+  const chip = document.getElementById('sidebarAccountChip');
+  if (!chip) return;
+  const active = accounts.find((a) => a.active);
+  if (!active) {
+    chip.innerHTML = `<div class="avatar">?</div><div><div class="account-name">Belum ada akun</div></div>`;
+    return;
+  }
+  const avatarHtml = active.avatarUrl
+    ? `<img src="${active.avatarUrl}" class="avatar-img" alt="${active.name}" />`
+    : `<div class="avatar">${active.name.slice(0, 1).toUpperCase()}</div>`;
+  chip.innerHTML = `
+    ${avatarHtml}
+    <div>
+      <div class="account-name">${active.name}</div>
+      <div class="account-status"><span class="dot"></span> Aktif</div>
+    </div>
+  `;
+}
+
+document.getElementById('addAccountBtn')?.addEventListener('click', () => {
+  loginOverlay.classList.add('open');
+});
+
+renderAccounts();
+renderSidebarAccountChip();
+
+// ---------- Settings: performance mode ----------
+document.querySelectorAll('.perf-card').forEach((card) => {
+  card.addEventListener('click', () => {
+    document.querySelectorAll('.perf-card').forEach((c) => c.classList.remove('active'));
+    card.classList.add('active');
+    document.getElementById('compressWorkers').value = card.dataset.compress;
+    document.getElementById('uploadWorkers').value = card.dataset.upload;
+  });
+});
+
+document.getElementById('savePerfBtn')?.addEventListener('click', () => {
+  const compress = document.getElementById('compressWorkers').value;
+  const upload = document.getElementById('uploadWorkers').value;
+  document.querySelectorAll('.perf-card').forEach((c) => c.classList.remove('active'));
+  log(`Pengaturan performa disimpan: ${compress} compress worker, ${upload} upload worker`);
+  alert('Pengaturan performa disimpan.');
+});
+
+// Fill in detected core count + local data path
+(async () => {
+  const cores = navigator.hardwareConcurrency || 8;
+  const coreEl = document.getElementById('cpuCoreCount');
+  if (coreEl) coreEl.textContent = cores;
+  const maxCoreEl = document.getElementById('maxCoreLabel');
+  if (maxCoreEl) maxCoreEl.textContent = cores;
+  const pathEl = document.getElementById('localDataPath');
+  if (pathEl) pathEl.textContent = '(diisi otomatis oleh app.getPath("userData") saat dijalankan)';
+})();
+
+// ---------- Dashboard: chart + gauge ----------
+let dailyUploads = {}; // { 'YYYY-MM-DD': count }
+let batchCount = 0;
+let speedSamples = [];
+
+function renderUploadChart() {
+  const svg = document.getElementById('uploadChart');
+  if (!svg) return;
+  const W = 560, H = 260, padL = 50, padR = 10, padT = 10, padB = 30;
+  const days = [];
+  const now = new Date();
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date(now);
+    d.setDate(d.getDate() - i);
+    days.push(d.toISOString().slice(0, 10));
+  }
+  const values = days.map((k) => dailyUploads[k] || 0);
+  const maxVal = Math.max(18, ...values);
+  const stepY = maxVal / 3;
+
+  let svgContent = '';
+  for (let i = 0; i <= 3; i++) {
+    const val = Math.round(stepY * i);
+    const y = padT + (H - padT - padB) * (1 - i / 3);
+    svgContent += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" class="chart-grid-line" />`;
+    svgContent += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" class="chart-axis-label">${val} photo</text>`;
+  }
+  for (let i = 0; i < 6; i++) {
+    const dayIdx = Math.round((i / 5) * (days.length - 1));
+    const x = padL + ((W - padL - padR) * dayIdx) / (days.length - 1);
+    const d = new Date(days[dayIdx]);
+    const label = d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short' });
+    svgContent += `<text x="${x}" y="${H - 8}" text-anchor="middle" class="chart-axis-label">${label}</text>`;
+  }
+  const points = values.map((v, i) => {
+    const x = padL + ((W - padL - padR) * i) / (days.length - 1);
+    const y = padT + (H - padT - padB) * (1 - v / maxVal);
+    return `${x},${y}`;
+  }).join(' ');
+  svgContent += `<polyline points="${points}" class="chart-line" />`;
+
+  svg.innerHTML = svgContent;
+
+  const totalThisMonth = Object.entries(dailyUploads)
+    .filter(([k]) => k.slice(0, 7) === now.toISOString().slice(0, 7))
+    .reduce((sum, [, v]) => sum + v, 0);
+  document.getElementById('statTotalUploaded').innerHTML = `${totalThisMonth.toLocaleString('id-ID')} <span class="sc-unit">foto</span>`;
+}
+
+function renderGauge() {
+  const avg = speedSamples.length ? speedSamples.reduce((a, b) => a + b, 0) / speedSamples.length : 0;
+  const maxSpeed = Math.max(18, Math.ceil(avg * 1.3));
+  const pct = Math.min(1, avg / maxSpeed);
+  const circumference = 251.3; // approx half-circle path length for r=80
+  const offset = circumference - pct * circumference;
+  document.getElementById('gaugeFill').style.strokeDashoffset = offset;
+  document.getElementById('gaugeValue').textContent = avg.toFixed(1);
+  document.getElementById('gaugeMax').textContent = maxSpeed;
+}
+
+renderUploadChart();
+renderGauge();
+
+function addSessionRow(folder, total, done, failed, dup, avgSpeed) {
+  batchCount += 1;
+  document.getElementById('statBatchDone').textContent = batchCount;
+  document.getElementById('statDup').textContent =
+    (parseInt(document.getElementById('statDup').textContent, 10) || 0) + dup;
+
+  const key = new Date().toISOString().slice(0, 10);
+  dailyUploads[key] = (dailyUploads[key] || 0) + done;
+  renderUploadChart();
+
+  if (avgSpeed) {
+    speedSamples.push(avgSpeed);
+    renderGauge();
+  }
+
+  const box = document.getElementById('batchTerbaruBox');
+  if (box.dataset.hasRows !== '1') {
+    box.style.display = 'block';
+    box.innerHTML = '';
+    box.dataset.hasRows = '1';
+  }
+  const row = document.createElement('div');
+  row.className = 'batch-row';
+  row.innerHTML = `
+    <div>
+      <div class="batch-row-title">${folder}</div>
+      <div class="batch-row-meta">${new Date().toLocaleString('id-ID')} · ${total} file</div>
+    </div>
+    <div class="batch-row-stats">
+      <span class="brs-done">${done} ok</span>
+      <span class="brs-dup">${dup} dup</span>
+      <span class="brs-failed">${failed} gagal</span>
+    </div>
+  `;
+  box.prepend(row);
+}
+
+// =====================================================================
+// WATCH FOLDER — "jepret langsung upload" mode.
+//
+// Ini fitur terpisah dari flow manual (Scan Folder -> Mulai Upload) dan
+// TIDAK mengubah logika compress/upload sama sekali — begitu file baru
+// terdeteksi stabil di folder yang di-watch, kita panggil
+// window.api.startUpload() persis seperti tombol manual, dengan array
+// berisi 1 file. Jadi seluruh pipeline (kompresi, upload paralel,
+// retry, dedup, dsb) tetap sama persis dengan yang sudah teruji.
+//
+// Panel UI-nya dibuat langsung lewat JavaScript (bukan ditaruh di
+// index.html) supaya nggak perlu mengubah file HTML sama sekali — jadi
+// selalu muncul di pojok kanan bawah, di atas semua halaman/tab lain.
+// =====================================================================
+
+let watchFolderPath = null;
+let watchFolderActive = false;
+let watchQueue = [];
+let watchProcessing = false;
+
+function watchLog(msg) {
+  const box = document.getElementById('watchLogBox');
+  if (!box) return;
+  const line = document.createElement('div');
+  line.style.cssText = 'padding:3px 0; border-bottom:1px solid #22304a; color:#c8d3e8;';
+  line.textContent = `[${new Date().toLocaleTimeString('id-ID')}] ${msg}`;
+  box.prepend(line);
+  // keep the mini-log short so it doesn't grow forever
+  while (box.children.length > 30) box.removeChild(box.lastChild);
+}
+
+// Files detected while one is still uploading get queued and processed
+// one at a time — start-upload's internal state (pause/cancel/progress)
+// is shared per-call, so running two batches at once would conflict.
+async function processWatchQueue() {
+  if (watchProcessing) return;
+  watchProcessing = true;
+  while (watchQueue.length > 0) {
+    const fileEntry = watchQueue.shift();
+    watchLog(`Mengupload: ${fileEntry.name}...`);
+    try {
+      const config = collectConfig();
+      if (!config.token || !config.fototree) {
+        watchLog(`Dilewati (${fileEntry.name}): akun/FotoTree belum dipilih.`);
+        continue;
+      }
+      const result = await window.api.startUpload([fileEntry], config);
+      if (result.done > 0) watchLog(`✓ Selesai: ${fileEntry.name}`);
+      else if (result.dup > 0) watchLog(`= Duplikat, dilewati: ${fileEntry.name}`);
+      else watchLog(`✗ Gagal: ${fileEntry.name}`);
+    } catch (e) {
+      watchLog(`✗ Error saat upload ${fileEntry.name}: ${e.message || e}`);
+    }
+  }
+  watchProcessing = false;
+}
+
+window.api.onWatchNewFile?.((fileEntry) => {
+  watchLog(`Terdeteksi file baru: ${fileEntry.name}`);
+  watchQueue.push(fileEntry);
+  processWatchQueue();
+});
+
+function buildWatchFolderPanel() {
+  const panel = document.createElement('div');
+  panel.id = 'watchFolderPanel';
+  panel.style.cssText = `
+    position:fixed; right:20px; bottom:20px; width:320px; z-index:9999;
+    background:#0d1424; border:1px solid #1e2942; border-radius:14px;
+    box-shadow:0 20px 40px -14px rgba(0,0,0,0.6);
+    font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+    color:#f2f5fc; font-size:13px;
+  `;
+  panel.innerHTML = `
+    <div style="padding:14px 16px; border-bottom:1px solid #1e2942; display:flex; align-items:center; justify-content:space-between; cursor:pointer;" id="watchPanelHeader">
+      <div style="display:flex; align-items:center; gap:8px; font-weight:700;">
+        <span id="watchStatusDot" style="width:8px; height:8px; border-radius:50%; background:#5c6786; display:inline-block;"></span>
+        Watch Folder
+      </div>
+      <span id="watchPanelToggleIcon" style="color:#8b96b3;">▾</span>
+    </div>
+    <div id="watchPanelBody" style="padding:14px 16px;">
+      <div style="font-size:12px; color:#8b96b3; margin-bottom:10px; line-height:1.5;">
+        Pantau satu folder terus-menerus. Begitu ada foto/video baru masuk
+        (misal dari software tethering kamera atau SD card WiFi), otomatis
+        dikompres &amp; diupload — pakai FotoTree &amp; setting yang sedang aktif.
+      </div>
+      <div style="display:flex; gap:8px; margin-bottom:10px;">
+        <input id="watchFolderPathInput" type="text" readonly placeholder="Belum ada folder dipilih"
+          style="flex:1; background:#070b14; border:1px solid #1e2942; border-radius:8px; padding:8px 10px; color:#f2f5fc; font-size:12px;">
+        <button id="watchPickFolderBtn" style="background:#111a2e; border:1px solid #1e2942; border-radius:8px; padding:8px 12px; color:#f2f5fc; font-size:12px; cursor:pointer;">Pilih</button>
+      </div>
+      <button id="watchToggleBtn" style="width:100%; background:#2dd4bf; color:#062622; border:none; border-radius:10px; padding:10px; font-weight:700; font-size:13px; cursor:pointer;">
+        Mulai Watching
+      </button>
+      <div id="watchLogBox" style="margin-top:12px; max-height:140px; overflow-y:auto; font-size:11px; font-family:'JetBrains Mono',monospace;"></div>
+    </div>
+  `;
+  document.body.appendChild(panel);
+
+  const header = document.getElementById('watchPanelHeader');
+  const body = document.getElementById('watchPanelBody');
+  const toggleIcon = document.getElementById('watchPanelToggleIcon');
+  header.addEventListener('click', () => {
+    const collapsed = body.style.display === 'none';
+    body.style.display = collapsed ? 'block' : 'none';
+    toggleIcon.textContent = collapsed ? '▾' : '▸';
+  });
+
+  document.getElementById('watchPickFolderBtn').addEventListener('click', async () => {
+    const folder = await window.api.pickFolder();
+    if (!folder) return;
+    watchFolderPath = folder;
+    document.getElementById('watchFolderPathInput').value = folder;
+  });
+
+  document.getElementById('watchToggleBtn').addEventListener('click', async () => {
+    const btn = document.getElementById('watchToggleBtn');
+    const dot = document.getElementById('watchStatusDot');
+    if (!watchFolderActive) {
+      if (!watchFolderPath) {
+        alert('Pilih folder yang mau di-watch dulu.');
+        return;
+      }
+      const config = collectConfig();
+      if (!config.token || !config.fototree) {
+        alert('Login akun & pilih FotoTree dulu sebelum mulai watching.');
+        return;
+      }
+      await window.api.startWatchFolder(watchFolderPath, currentMode, false);
+      watchFolderActive = true;
+      btn.textContent = 'Berhenti Watching';
+      btn.style.background = '#fbbf24';
+      dot.style.background = '#34d399';
+      watchLog(`Mulai memantau: ${watchFolderPath}`);
+    } else {
+      await window.api.stopWatchFolder();
+      watchFolderActive = false;
+      btn.textContent = 'Mulai Watching';
+      btn.style.background = '#2dd4bf';
+      dot.style.background = '#5c6786';
+      watchLog('Berhenti memantau.');
+    }
+  });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', buildWatchFolderPanel);
+} else {
+  buildWatchFolderPanel();
+}
