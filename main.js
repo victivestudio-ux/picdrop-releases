@@ -173,7 +173,11 @@ function createWindow() {
   // feature, not something JavaScript can guarantee 100% of the time on
   // every machine, and it can never stop someone photographing the screen
   // with a separate camera/phone.
-  mainWindow.setContentProtection(true);
+  // DISABLED 2026-08-08: candidate contributor to macOS Gatekeeper/XProtect
+  // flagging the app as malware — this API pattern (hiding window content
+  // from screen capture) resembles behavior seen in real malware, and is
+  // being removed to test whether it reduces false-positive flags.
+  // mainWindow.setContentProtection(true);
 }
 
 app.whenReady().then(() => {
