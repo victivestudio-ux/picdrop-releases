@@ -1332,6 +1332,51 @@ async function fotoyuRequest(pathname, method, token, body, signal) {
   return json;
 }
 
+// ---------------------------------------------------------------------
+// Rate limiter for FotoYu's presigned-link endpoints (added 2026-08-09).
+//
+// Root cause context: a very large batch (~15,000 files, 16 upload
+// workers = "Ngebut" mode) produced a huge wave of S3 PUT 403
+// SignatureDoesNotMatch failures. Each upload attempt (including every
+// retry round) DOES request a fresh link right before use — confirmed
+// not a stale-link bug on our side — so the likely cause is FotoYu's
+// /gs/v3/creations/link (and the video equivalent) serving bad/
+// mismatched presigned signatures when hit with a very high burst rate
+// of concurrent requests.
+//
+// Rather than slowing down compression or the actual S3 PUT (neither of
+// which showed any sign of being the problem), this throttles ONLY the
+// rate of calls INTO these two link-request endpoints, globally across
+// all upload workers — compression and the S3 PUT itself stay at full
+// speed regardless of how many workers are configured. A simple
+// min-interval gate: no more than LINK_REQUESTS_PER_SECOND calls/sec,
+// enforced via a shared queue so workers naturally wait their turn
+// rather than firing all at once.
+//
+// LINK_REQUESTS_PER_SECOND=8 is a conservative first guess (not backed
+// by a confirmed safe rate from FotoYu) — even at 16 upload workers,
+// this means a burst of 16 simultaneous requests gets spread over ~2
+// seconds instead of firing all at once, while still allowing sustained
+// throughput of ~480/minute, which shouldn't meaningfully slow down
+// realistic batch sizes. Adjust if this recurs, or lower further if it
+// turns out FotoYu's actual safe rate is lower than this.
+const LINK_REQUESTS_PER_SECOND = 8;
+let lastLinkRequestTime = 0;
+let linkRequestQueue = Promise.resolve();
+
+function throttleLinkRequest(fn) {
+  const minIntervalMs = 1000 / LINK_REQUESTS_PER_SECOND;
+  const run = linkRequestQueue.then(async () => {
+    const now = Date.now();
+    const wait = Math.max(0, lastLinkRequestTime + minIntervalMs - now);
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastLinkRequestTime = Date.now();
+  });
+  linkRequestQueue = run.catch(() => {}); // never let one failure break the chain
+  return run.then(fn);
+}
+// ---------------------------------------------------------------------
+
 async function getFotoyuUploadLink(token, meta) {
   // meta: { height, width, size, extension, signature }
   const body = {
@@ -1344,7 +1389,7 @@ async function getFotoyuUploadLink(token, meta) {
       signature: meta.signature,
     }],
   };
-  const json = await fotoyuRequest('/gs/v3/creations/link', 'POST', token, body);
+  const json = await throttleLinkRequest(() => fotoyuRequest('/gs/v3/creations/link', 'POST', token, body));
   const link = json.result && json.result[0];
   if (!link) throw new Error('FotoYu /creations/link returned no result');
   if (link.error) {
@@ -1374,7 +1419,7 @@ async function getFotoyuVideoUploadLink(token, meta) {
     series: { total_size: meta.size },
     signature: meta.signature,
   };
-  const json = await fotoyuRequest('/gs/v3/creations/videos/link', 'POST', token, body);
+  const json = await throttleLinkRequest(() => fotoyuRequest('/gs/v3/creations/videos/link', 'POST', token, body));
   if (!json.result || !json.result.video_link) {
     throw new Error('FotoYu /creations/videos/link returned no video_link');
   }
