@@ -1,5 +1,4 @@
 name: Build & Publish macOS
-
 # Jalan otomatis setiap kali tag versi baru di-push, misalnya:
 #   git tag v0.1.7
 #   git push origin v0.1.7
@@ -10,28 +9,36 @@ name: Build & Publish macOS
 #
 # Bisa juga dipicu manual lewat tab "Actions" di GitHub (tombol
 # "Run workflow") tanpa perlu push tag, untuk testing.
-
 on:
   push:
     tags:
       - 'v*'
   workflow_dispatch: {}
-
 jobs:
   build-mac:
-    runs-on: macos-latest
+    # DIKUNCI ke macos-15 (bukan macos-latest, bukan macos-13 — macos-13
+    # sudah dipensiunkan total oleh GitHub sejak Desember 2025, dan
+    # macos-14 sedang dalam proses dipensiunkan mulai Juli 2026 sampai
+    # unsupported total November 2026, jadi keduanya dihindari).
+    # Ditemukan 2026-08-09: macos-latest (saat itu mengarah ke macOS 14)
+    # punya bug race condition yang cukup dikenal di komunitas
+    # electron-builder: hdiutil sudah otomatis melepas (detach) volume
+    # DMG sebelum electron-builder sempat menjalankan command detach-nya
+    # sendiri, menyebabkan build gagal dengan "hdiutil: detach failed -
+    # No such file or directory" meskipun semua file lain sudah berhasil
+    # di-upload. macos-15 dipilih sebagai versi stabil (bukan yang
+    # terbaru macos-26, juga bukan yang lagi dipensiunkan) untuk
+    # menghindari isu di ujung siklus hidup manapun.
+    runs-on: macos-15
     steps:
       - name: Checkout kode
         uses: actions/checkout@v4
-
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
-
       - name: Install dependency
         run: npm install
-
       - name: Build dan publish ke GitHub Releases (arm64 + x64)
         run: npx electron-builder --mac --publish always
         env:
