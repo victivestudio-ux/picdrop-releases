@@ -78,18 +78,34 @@ let lastCpuInfo = os.cpus();
 // dan tidak pernah ikut masuk ke dalam aplikasi yang di-install user).
 const UPDATE_FEED_TOKEN = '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';
 
-autoUpdater.setFeedURL({
-  provider: 'github',
-  owner: 'victivestudio-ux',
-  repo: 'picdrop-releases',
-  private: true,
-  token: UPDATE_FEED_TOKEN,
-});
+// Mac builds no longer bundle Squirrel.framework (removed in
+// scripts/removeMacPermissions.js's afterPack hook, since ShipIt's
+// self-modifying update mechanism was a likely contributor to macOS
+// Tahoe's XProtect flagging the app as malware). electron-updater's Mac
+// autoUpdater implementation depends on that framework being present, so
+// calling setFeedURL/checkForUpdates on darwin now would throw. Auto-update
+// stays Windows-only until Mac has its own (non-Squirrel) update path.
+const IS_WINDOWS = process.platform === 'win32';
 
-autoUpdater.autoDownload = true;
-autoUpdater.autoInstallOnAppQuit = true;
+if (IS_WINDOWS) {
+  autoUpdater.setFeedURL({
+    provider: 'github',
+    owner: 'victivestudio-ux',
+    repo: 'picdrop-releases',
+    private: true,
+    token: UPDATE_FEED_TOKEN,
+  });
+
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+}
 
 function setupAutoUpdater() {
+  // Safety net: if this somehow gets called on Mac (e.g. after a future
+  // refactor), bail out immediately instead of touching autoUpdater methods
+  // that assume Squirrel.framework exists.
+  if (!IS_WINDOWS) return;
+
   // Sengaja TIDAK menampilkan popup apapun saat update baru terdeteksi —
   // download berjalan diam-diam di latar belakang. Popup baru muncul SEKALI
   // saja, setelah download selesai, langsung dengan pilihan "Install
