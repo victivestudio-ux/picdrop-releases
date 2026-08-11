@@ -39,14 +39,24 @@ jobs:
           node-version: 20
       - name: Install dependency
         run: npm install
+      - name: Pastikan binary sharp ada untuk KEDUA arsitektur Mac
+        # PENTING (ditemukan 2026-08-11): asumsi lama bahwa "npm install"
+        # biasa otomatis menarik binary native sharp untuk arm64 DAN x64
+        # sekaligus TERNYATA SALAH. npm cuma menarik binary yang cocok
+        # dengan host runner GitHub Actions ini (arm64, karena macos-15
+        # runner GitHub berbasis Apple Silicon). Hasilnya, build untuk
+        # target darwin-x64 (Intel) kebawa binary sharp yang salah
+        # arsitektur, dan app crash saat dibuka di Mac Intel dengan error
+        # "Could not load the sharp module using the darwin-x64 runtime".
+        # Fix: paksa npm menarik KEDUA binary secara eksplisit di sini,
+        # sebelum electron-builder mulai packaging.
+        run: |
+          npm install --cpu=x64 --os=darwin sharp
+          npm install --cpu=arm64 --os=darwin sharp
       - name: Build dan publish ke GitHub Releases (arm64 + x64)
         run: npx electron-builder --mac --publish always
         env:
           # GH_TOKEN diambil dari GitHub Secrets repo ini (Settings ->
           # Secrets and variables -> Actions -> New repository secret).
           # Pakai token yang SAMA dengan yang dipakai untuk publish Windows.
-          #
-          # electron-builder otomatis mengunduh binary native (sharp) yang
-          # sesuai untuk arm64 DAN x64 karena package.json sekarang minta
-          # kedua arsitektur sekaligus (lihat "mac".target di package.json).
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
