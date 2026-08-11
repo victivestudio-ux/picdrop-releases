@@ -26,7 +26,9 @@
     "productName": "Picdrop Upload Assistant",
     "asarUnpack": [
       "node_modules/ffprobe-static/**",
-      "node_modules/ffmpeg-static/**"
+      "node_modules/ffmpeg-static/**",
+      "node_modules/sharp/**",
+      "node_modules/@img/**"
     ],
     "publish": {
       "provider": "github",
