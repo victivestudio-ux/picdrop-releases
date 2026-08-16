@@ -4,6 +4,15 @@
 <meta charset="UTF-8" />
 <title>Picdrop Upload Assistant</title>
 <link rel="stylesheet" href="styles.css" />
+<style>
+  /* Dark mode: turn the Picdrop wordmark logo fully white (it's normally
+     colored/dark, which is hard to read against a dark sidebar). Added
+     inline here since styles.css wasn't available to patch directly -
+     this rule loads after the stylesheet so it always wins. */
+  [data-theme="dark"] .brand-wordmark-img {
+    filter: brightness(0) invert(1);
+  }
+</style>
 </head>
 <body>
   <div class="app-shell">
@@ -84,6 +93,7 @@
         <button class="nav-item active" data-page="upload"><span class="nav-icon">⬆️</span><span data-i18n="nav_upload">Upload</span></button>
         <button class="nav-item" data-page="tethering"><span class="nav-icon">🔗</span><span data-i18n="nav_tethering">Tethering</span></button>
         <button class="nav-item" data-page="dashboard"><span class="nav-icon">📊</span><span data-i18n="nav_dashboard">Dashboard</span></button>
+        <button class="nav-item" data-page="resend"><span class="nav-icon">📤</span><span data-i18n="nav_resend">Kirim Ulang</span><span id="resendNavBadge" style="display:none;background:#ef4444;color:#fff;border-radius:10px;padding:1px 7px;font-size:11px;margin-left:6px;">0</span></button>
         <button class="nav-item" data-page="tree"><span class="nav-icon">🌳</span><span data-i18n="nav_tree">Analisa Event</span></button>
         <button class="nav-item" data-page="analytics"><span class="nav-icon">📈</span><span data-i18n="nav_analytics">Analisis Akun</span></button>
         <button class="nav-item" data-page="accounts"><span class="nav-icon">👤</span><span data-i18n="nav_accounts">Accounts</span></button>
@@ -472,6 +482,28 @@
         </div>
       </section>
 
+      <!-- FOTO TERJUAL (Kirim Hires) -->
+      <section id="page-resend" class="page" style="position:relative;">
+        <header class="page-header">
+          <h1>Kirim Ulang</h1>
+          <div class="page-sub">Foto yang laku tapi belum terkirim resolusi tinggi ke pembeli</div>
+        </header>
+
+        <div class="panel" style="padding:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+            <div class="panel-title" style="margin:0;">Daftar Foto (<span id="resendCount">0</span>)</div>
+            <button class="btn btn-outline btn-sm" id="resendRefreshBtn">🔄 Muat Ulang</button>
+          </div>
+          <div id="resendBulkStatus" class="hint-text" style="margin-bottom:10px; display:none;"></div>
+          <div id="resendList" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:14px;"></div>
+        </div>
+
+        <!-- Tombol mengambang, meniru "Kirim Ulang Sekaligus" di web FotoYu -->
+        <button id="resendAllBtn" style="position:fixed; right:32px; bottom:28px; z-index:20; background:#a4145a; color:#fff; border:none; border-radius:999px; padding:12px 22px; font-weight:600; font-size:14px; box-shadow:0 4px 14px rgba(164,20,90,0.4); cursor:pointer; display:none;">
+          📤 Kirim Ulang Sekaligus
+        </button>
+      </section>
+
       <!-- TREE ANALYZER -->
       <section id="page-tree" class="page">
         <header class="page-header">
@@ -626,6 +658,16 @@
               <div class="theme-card-desc">Tampilan gelap, nyaman di mata malam hari</div>
             </button>
           </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title-row">
+            <div class="panel-title">Upscale AI untuk Foto Terjual</div>
+            <span class="hint-text" id="realesrganStatusLabel">Memeriksa…</span>
+          </div>
+          <p class="hint-text">
+            "Kirim Hires" otomatis pakai AI (Real-ESRGAN, 100% lokal &amp; gratis) untuk memperbesar foto low-res/fallback — tidak perlu internet, tidak ada biaya, foto tidak pernah keluar dari komputer kamu. Kalau tidak tersedia (belum dipasang, atau gagal jalan), otomatis balik ke upscale biasa tanpa AI.
+          </p>
         </div>
 
         <div class="panel">

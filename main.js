@@ -284,6 +284,26 @@ ipcMain.handle('get-thumbnail', async (event, filePath) => {
   }
 });
 
+// Same idea as get-thumbnail, but preserves the photo's real aspect ratio
+// (fit:'inside', no crop) instead of forcing a 160x160 square — added
+// 2026-08-16 for the resend "before/after" comparison view, where a
+// square-cropped preview looked visually mismatched next to the low-res
+// reference's full (portrait/landscape) frame.
+ipcMain.handle('get-thumbnail-full', async (event, filePath) => {
+  try {
+    const ext = path.extname(filePath).toLowerCase();
+    if (!IMAGE_EXTS_FOR_COMPRESS.has(ext) && ext !== '.png') return { ok: false };
+    const buffer = await sharp(filePath)
+      .rotate()
+      .resize({ width: 500, height: 500, fit: 'inside' })
+      .jpeg({ quality: 70 })
+      .toBuffer();
+    return { ok: true, dataUrl: `data:image/jpeg;base64,${buffer.toString('base64')}` };
+  } catch (e) {
+    return { ok: false };
+  }
+});
+
 ipcMain.handle('get-exif-date', async (event, filePath) => {
   try {
     const date = await getPhotoOriginalDate(filePath);
@@ -1086,7 +1106,25 @@ ipcMain.handle('fotoyu-check-new-sales', async (event, { token, lastKnownContent
 
     const knownIndex = items.findIndex((it) => it.content_id === lastKnownContentId);
     const newSales = knownIndex === -1 ? items : items.slice(0, knownIndex);
-    return { ok: true, newSales, latestContentId };
+
+    // Enrich just the actual new items with their FotoTree/event name (the
+    // list endpoint doesn't include it, only /creations/details does).
+    // Cheap because newSales is normally 0-3 items per poll, never the
+    // whole page - fetching details for every item on every 90s poll
+    // would be wasteful, but for a handful of genuinely-new sales it's
+    // fine, and this only runs when there's actually something new to show.
+    const enriched = await Promise.all(newSales.map(async (it) => {
+      let eventName = null;
+      try {
+        const detUrl = `${FOTOYU_API_BASE}/gs/v4/creations/details?content_id=${encodeURIComponent(it.content_id)}`;
+        const detRes = await fetchWithRetry(detUrl, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+        const detJson = await detRes.json();
+        eventName = detJson.result && detJson.result.tags && detJson.result.tags[0] && detJson.result.tags[0].name;
+      } catch (e) { /* best-effort - notification still works without event name */ }
+      return { ...it, eventName };
+    }));
+
+    return { ok: true, newSales: enriched, latestContentId };
   } catch (e) {
     return { ok: false, error: String(e.message || e) };
   }
@@ -1527,6 +1565,520 @@ function buildFotoyuVideoCreationsBody(config, item) {
     width: item.width,
   };
 }
+// ---------------------------------------------------------------------
+// "Kirim Hires" — resend a sold photo's full-resolution file to FotoYu.
+//
+// Reverse-engineered 2026-08-16 from FotoYu's own web uploader (DevTools
+// capture of the "Kirim Ulang" button on fotoyu.com). Three calls:
+//   1. POST /gs/v2/creations/resend/link  -> fresh presigned S3 PUT URL
+//      (short-lived, ~180s) pointing at the SAME S3 key as the original
+//      photo — resending overwrites that file in place, it does not
+//      create a new one.
+//   2. PUT the resized file's bytes to that URL (reuses putToFotoyuStorage,
+//      same as the normal upload pipeline).
+//   3. POST /gs/v2/creations/resend with the same URL + the new file's
+//      height/width/size — this is what actually tells FotoYu "the file
+//      at that key has been replaced, please redeliver it".
+//
+// FotoYu enforces roughly a 1MB minimum on the delivered file. This
+// user's cameras are typically set to shoot well under that, so before
+// any of the above, we resize (upscale, if needed) a local copy until it
+// clears that floor.
+// ---------------------------------------------------------------------
+
+const RESEND_MIN_BYTES = 2.5 * 1024 * 1024; // user-requested floor — FotoYu's own observed minimum is ~1MB, but user wants extra headroom
+const RESEND_UPSCALE_STEPS = [1, 1.3, 1.6, 2, 2.5, 3, 3.5, 4]; // multipliers tried in order until size clears RESEND_MIN_BYTES — extended further since 2.5MB needs more headroom than the original 1MB target
+
+// Looks for a local file matching the sold photo's original filename
+// (case-insensitive, extension-insensitive - camera JPEGs are sometimes
+// re-cased by different tools) inside searchDir, recursively. Returns the
+// first match's full path, or null if nothing was found. This is a
+// best-effort convenience, not a guarantee - shoots get reorganized,
+// archived, or deleted long after upload, so callers must have a fallback
+// (see resendSoldPhoto below, which falls back to FotoYu's own low-res
+// copy when this comes back empty).
+function findLocalFileByTitle(searchDir, title) {
+  if (!searchDir || !fs.existsSync(searchDir)) return null;
+  const wantedBase = path.parse(title).name.toLowerCase();
+  const stack = [searchDir];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { continue; }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) { stack.push(full); continue; }
+      const base = path.parse(entry.name).name.toLowerCase();
+      const ext = path.extname(entry.name).toLowerCase();
+      if (base === wantedBase && IMAGE_EXTENSIONS.has(ext)) return full;
+    }
+  }
+  return null;
+}
+
+// Downloads FotoYu's own (low-res) copy of a sold photo, for when the true
+// original can no longer be found locally. Quality will be worse than the
+// real original, but it still clears the 1MB floor and the buyer still
+// gets a file - better than the sale sitting stuck on "resend" forever.
+async function downloadFotoyuLowRes(url, destPath) {
+  const res = await fetchWithRetry(url, {});
+  if (!res.ok) throw new Error(`Gagal download versi low-res dari FotoYu: ${res.status}`);
+  const buffer = Buffer.from(await res.arrayBuffer());
+  fs.writeFileSync(destPath, buffer);
+  return destPath;
+}
+
+// ---------------------------------------------------------------------
+// Photo-match sanity check (added 2026-08-16) — user's concern: someone
+// could pick a local file that happens to share the sold photo's expected
+// filename but is actually a completely different picture (e.g. a renamed
+// file, or picking the wrong event's folder). Filename alone proves
+// nothing, so this compares actual pixel content: a simple perceptual
+// "difference hash" (dHash) of both the picked file and FotoYu's own
+// low-res reference copy. Small differences (recompression, minor crop by
+// FotoYu's own preview pipeline) still hash close together; a genuinely
+// different photo hashes far apart. This is a sanity check, not a proof -
+// generous threshold, meant to catch obvious mistakes, not fine-grained
+// forensics.
+// ---------------------------------------------------------------------
+
+const PHOTO_MISMATCH_HAMMING_THRESHOLD = 20; // out of a max possible 64 - generous, only rejects clearly different images
+
+async function computeImageHash(filePath) {
+  // Classic dHash: shrink to 9x8 grayscale, compare each pixel to the one
+  // to its right - 8x8 = 64 boolean comparisons = a 64-bit fingerprint
+  // that's stable across resizing/recompression but sensitive to genuinely
+  // different image content.
+  const { data } = await sharp(filePath)
+    .resize(9, 8, { fit: 'fill' })
+    .grayscale()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  let hash = 0n;
+  for (let row = 0; row < 8; row++) {
+    for (let col = 0; col < 8; col++) {
+      const left = data[row * 9 + col];
+      const right = data[row * 9 + col + 1];
+      hash = (hash << 1n) | (left > right ? 1n : 0n);
+    }
+  }
+  return hash;
+}
+
+function hammingDistance(a, b) {
+  let x = a ^ b;
+  let count = 0n;
+  while (x > 0n) { count += x & 1n; x >>= 1n; }
+  return Number(count);
+}
+
+// Downloads the sold photo's FotoYu reference thumbnail and compares it
+// against a locally-picked file. Returns { match, distance } - caller
+// decides what to do with a non-match (this never throws for a mismatch,
+// only for a genuine download/read failure, since a false rejection would
+// block a legitimate file over a network hiccup).
+async function checkPhotoMatch(referenceUrl, localFilePath) {
+  const cacheDir = path.join(app.getPath('temp'), 'picdrop-resend');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const refPath = path.join(cacheDir, `matchref-${crypto.randomUUID()}.jpg`);
+  try {
+    await downloadFotoyuLowRes(referenceUrl, refPath);
+    const [refHash, localHash] = await Promise.all([
+      computeImageHash(refPath),
+      computeImageHash(localFilePath),
+    ]);
+    const distance = hammingDistance(refHash, localHash);
+    return { match: distance <= PHOTO_MISMATCH_HAMMING_THRESHOLD, distance };
+  } finally {
+    try { fs.unlinkSync(refPath); } catch (e) { /* best-effort */ }
+  }
+}
+
+ipcMain.handle('fotoyu-check-photo-match', async (event, { referenceUrl, localFilePath }) => {
+  try {
+    const result = await checkPhotoMatch(referenceUrl, localFilePath);
+    return { ok: true, ...result };
+  } catch (e) {
+    // Network/read failure - don't block the user over this, just say we
+    // couldn't verify rather than claiming a mismatch.
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+// Bulk folder-matching for the checkbox-driven "Kirim Ulang Sekaligus" flow
+// (added 2026-08-16): given ONE folder and a list of checked sold photos,
+// finds each one's file by filename inside that folder, then runs the
+// SAME content-based match check as the single-file picker - a filename
+// match alone is never trusted, since the whole point of this check is
+// catching a same-named-but-wrong photo. Three outcomes per item:
+//   'matched'            - found + content verified as the same photo
+//   'matched_unverified' - found, but verification itself failed (e.g. a
+//                          network hiccup downloading FotoYu's reference
+//                          thumbnail) - accepted anyway, same leniency as
+//                          the single-file flow (a failed CHECK must never
+//                          block a legitimate file)
+//   'mismatch'           - found, but content clearly does NOT match -
+//                          rejected, never sent
+//   'renamed_match'      - expected filename NOT found, but a DIFFERENT
+//                          file elsewhere in the folder content-matches -
+//                          the file was likely renamed; accepted and sent,
+//                          with matchedFilename reported for the UI to
+//                          tell the user what actually got used
+//   'not_found'          - nothing found by name OR by content
+// Lists every image file under a folder (recursive) - used by
+// findBestContentMatchInFolder below, which needs to scan ALL candidates
+// rather than just ones matching an expected name.
+function listAllImageFilesInDir(dir) {
+  const results = [];
+  const stack = [dir];
+  while (stack.length) {
+    const d = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { continue; }
+    for (const entry of entries) {
+      const full = path.join(d, entry.name);
+      if (entry.isDirectory()) { stack.push(full); continue; }
+      const ext = path.extname(entry.name).toLowerCase();
+      if (IMAGE_EXTENSIONS.has(ext)) results.push(full);
+    }
+  }
+  return results;
+}
+
+// Fallback for when a photo's expected filename isn't found in the
+// folder: scans every image in the folder and content-matches each one
+// (same dHash comparison as checkPhotoMatch) against FotoYu's reference
+// thumbnail, keeping the closest match under the threshold. This is what
+// lets a renamed-but-identical file still be found and sent - added
+// 2026-08-16 per user request ("nama beda tapi foto sama, tetap bisa
+// terupload"). Slower than a filename lookup (has to hash every
+// candidate), so it's only used as a fallback, not the first attempt.
+async function findBestContentMatchInFolder(folderPath, referenceUrl) {
+  const cacheDir = path.join(app.getPath('temp'), 'picdrop-resend');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const refPath = path.join(cacheDir, `matchref-${crypto.randomUUID()}.jpg`);
+  try {
+    await downloadFotoyuLowRes(referenceUrl, refPath);
+    const refHash = await computeImageHash(refPath);
+    const candidates = listAllImageFilesInDir(folderPath);
+    let best = null;
+    for (const candidate of candidates) {
+      try {
+        const hash = await computeImageHash(candidate);
+        const distance = hammingDistance(refHash, hash);
+        if (distance <= PHOTO_MISMATCH_HAMMING_THRESHOLD && (!best || distance < best.distance)) {
+          best = { filePath: candidate, distance };
+        }
+      } catch (e) { /* unreadable/corrupt file - skip it, not a fatal error */ }
+    }
+    return best;
+  } finally {
+    try { fs.unlinkSync(refPath); } catch (e) { /* best-effort */ }
+  }
+}
+
+//   'not_found'          - no file with that name in the folder at all
+ipcMain.handle('fotoyu-match-files-in-folder', async (event, { folderPath, items }) => {
+  const results = await Promise.all(items.map(async (item) => {
+    const found = findLocalFileByTitle(folderPath, item.title);
+    if (found) {
+      try {
+        const check = await checkPhotoMatch(item.url, found);
+        if (check.match) return { content_id: item.content_id, filePath: found, status: 'matched' };
+        return { content_id: item.content_id, filePath: null, status: 'mismatch' };
+      } catch (e) {
+        return { content_id: item.content_id, filePath: found, status: 'matched_unverified' };
+      }
+    }
+    // Nama file tidak ketemu - coba cari berdasarkan ISI foto di seluruh
+    // folder (kemungkinan file sudah di-rename tapi tetap foto yang sama).
+    try {
+      const contentMatch = await findBestContentMatchInFolder(folderPath, item.url);
+      if (contentMatch) {
+        return {
+          content_id: item.content_id,
+          filePath: contentMatch.filePath,
+          status: 'renamed_match',
+          matchedFilename: path.basename(contentMatch.filePath),
+        };
+      }
+    } catch (e) { /* fall through to not_found below */ }
+    return { content_id: item.content_id, filePath: null, status: 'not_found' };
+  }));
+  return { ok: true, results };
+});
+
+// ---------------------------------------------------------------------
+// AI Upscale (Real-ESRGAN, 100% local/free) — optional, added 2026-08-16.
+//
+// Plain upscale (Lanczos, in upscaleToMeetMinSize below) just interpolates
+// existing pixels -- it never adds real detail, which is why the demo
+// comparison showed visibly soft hair/skin at 100% zoom. Real-ESRGAN is a
+// trained model that reconstructs plausible texture instead of smoothing,
+// producing a noticeably sharper result for the same "fake extra pixels"
+// situation. It's still not the TRUE original detail (nothing can recover
+// data an earlier compression pass actually destroyed) - it's a
+// better-looking guess, not a restoration.
+//
+// Runs via the official realesrgan-ncnn-vulkan command-line tool
+// (https://github.com/xinntao/Real-ESRGAN), bundled as a prebuilt binary
+// per platform - completely free, fully offline, no API keys, no per-
+// image cost, and the photo never leaves the user's computer. This is the
+// SAME pattern already used for ffmpeg/ffprobe in this file: a native
+// binary shipped in Contents/Resources (Mac) / resources (Windows) via
+// electron-builder's "extraResources" (see package.json), NOT inside
+// app.asar, since a packed asar can't execute a binary directly.
+//
+// Expected layout (see package.json's "extraResources" and the setup
+// instructions given alongside this code):
+//   resources/realesrgan/win/realesrgan-ncnn-vulkan.exe (+ vcomp140[d].dll)
+//   resources/realesrgan/mac/realesrgan-ncnn-vulkan
+//   resources/realesrgan/models/realesrgan-x4plus.{bin,param}
+// ---------------------------------------------------------------------
+
+const { spawn } = require('child_process');
+
+function getRealesrganPaths() {
+  // process.resourcesPath only points at OUR resources/realesrgan folder
+  // once electron-builder's "extraResources" has copied it there during a
+  // real build. Running via "npm start" (unpacked, app.isPackaged=false),
+  // process.resourcesPath instead points inside Electron's own install
+  // (e.g. node_modules/electron/dist/resources) - our files were never
+  // copied there, so this must fall back to the project folder directly
+  // for local testing to work at all before ever running a full build.
+  const base = app.isPackaged
+    ? path.join(process.resourcesPath, 'realesrgan')
+    : path.join(__dirname, 'resources', 'realesrgan');
+  const isWin = process.platform === 'win32';
+  const exePath = isWin
+    ? path.join(base, 'win', 'realesrgan-ncnn-vulkan.exe')
+    : path.join(base, 'mac', 'realesrgan-ncnn-vulkan');
+  const modelsDir = path.join(base, 'models');
+  return { exePath, modelsDir };
+}
+
+function realesrganAvailable() {
+  const { exePath, modelsDir } = getRealesrganPaths();
+  return fs.existsSync(exePath) && fs.existsSync(path.join(modelsDir, 'realesrgan-x4plus.bin'));
+}
+
+ipcMain.handle('check-realesrgan-available', async () => {
+  return { ok: true, available: realesrganAvailable() };
+});
+
+// Runs the bundled realesrgan-ncnn-vulkan binary as a child process.
+// Always upscales 4x using the general-purpose photo model - Picdrop's
+// sold photos are real photographs, never anime/illustration, so there's
+// no need to bundle or pick between multiple models.
+//
+// REALESRGAN_TIMEOUT_MS caps how long a single photo is allowed to take.
+// On a machine with real GPU acceleration this finishes in a few seconds;
+// without it (no dedicated GPU, or the system falls back to a software
+// Vulkan renderer), the same 4x upscale can take minutes and climb with
+// source resolution. A sold photo must never sit stuck on "Mengirim…"
+// indefinitely, so if this fires, the process is killed and the caller
+// (resizeOrAiUpscale) falls back to the fast Lanczos path instead.
+const REALESRGAN_TIMEOUT_MS = 60000;
+
+function runRealesrganLocal(sourcePath, destPath) {
+  const { exePath, modelsDir } = getRealesrganPaths();
+  return new Promise((resolve, reject) => {
+    const proc = spawn(exePath, [
+      '-i', sourcePath,
+      '-o', destPath,
+      '-s', '4',
+      '-m', modelsDir,
+      '-n', 'realesrgan-x4plus',
+    ]);
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      proc.kill();
+    }, REALESRGAN_TIMEOUT_MS);
+    proc.stderr.on('data', (d) => { stderr += d.toString(); });
+    proc.on('error', (err) => { clearTimeout(timer); reject(err); }); // e.g. binary missing/not executable
+    proc.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) { reject(new Error(`Timeout setelah ${REALESRGAN_TIMEOUT_MS / 1000}s (kemungkinan tidak ada akselerasi GPU di komputer ini)`)); return; }
+      if (code === 0 && fs.existsSync(destPath)) resolve();
+      else reject(new Error(`realesrgan-ncnn-vulkan exited ${code}: ${stderr.slice(0, 300)}`));
+    });
+  });
+}
+
+async function aiUpscaleImage(sourcePath, destPath) {
+  await runRealesrganLocal(sourcePath, destPath);
+  const meta = await sharp(destPath).metadata();
+  const size = fs.statSync(destPath).size;
+  return { path: destPath, width: meta.width, height: meta.height, size };
+}
+
+// Single entry point resendSoldPhoto() calls: tries the local AI upscale
+// first (only if the bundled binary+model are actually present), and
+// ALWAYS falls back to the plain Lanczos upscale on any failure (binary
+// missing, crashed, unsupported GPU, etc.) - a sold photo must never fail
+// to send just because the local upscale tool had a hiccup.
+async function resizeOrAiUpscale(sourcePath, destPath) {
+  if (realesrganAvailable()) {
+    try {
+      const result = await aiUpscaleImage(sourcePath, destPath);
+      // AI output might still land under RESEND_MIN_BYTES for a very small
+      // source (4x of a tiny image can still be under the floor) - if so,
+      // fall through to the Lanczos path below using the AI result itself
+      // as the new source, so we're upscaling an already-sharper image
+      // rather than the original blurry one.
+      if (result.size >= RESEND_MIN_BYTES) return { ...result, usedAi: true };
+      const furtherResized = await upscaleToMeetMinSize(destPath, destPath);
+      return { ...furtherResized, usedAi: true };
+    } catch (e) {
+      console.error('Local AI upscale failed, falling back to Lanczos:', e.message || e);
+    }
+  }
+  const result = await upscaleToMeetMinSize(sourcePath, destPath);
+  return { ...result, usedAi: false };
+}
+
+// Resizes (and, if needed, upscales) sourcePath until the resulting JPEG// Resizes (and, if needed, upscales) sourcePath until the resulting JPEG
+// clears RESEND_MIN_BYTES, writing the result to destPath. Tries
+// progressively larger multipliers of the source's own dimensions at
+// quality 95 - upscaling first (rather than jumping straight to max
+// quality) because a genuinely small source (e.g. a phone photo saved at
+// low quality) may not have enough real detail for quality alone to push
+// it past 1MB; enlarging it proportionally does.
+async function upscaleToMeetMinSize(sourcePath, destPath) {
+  const meta = await sharp(sourcePath).metadata();
+  const baseWidth = meta.width;
+  const baseHeight = meta.height;
+  let lastResult = null;
+  for (const factor of RESEND_UPSCALE_STEPS) {
+    const width = Math.round(baseWidth * factor);
+    const height = Math.round(baseHeight * factor);
+    await sharp(sourcePath)
+      .resize(width, height, { fit: 'fill', kernel: 'lanczos3' })
+      .jpeg({ quality: 95 })
+      .toFile(destPath);
+    const size = fs.statSync(destPath).size;
+    lastResult = { path: destPath, width, height, size };
+    if (size >= RESEND_MIN_BYTES) return lastResult;
+  }
+  // Exhausted every step and still under the floor (very unusual - would
+  // mean an extremely low-detail source) - return the largest attempt
+  // made rather than silently failing; FotoYu's own API will reject it if
+  // it's still genuinely too small, and that error will surface to the UI.
+  return lastResult;
+}
+
+// Full "Kirim Hires" flow for one sold photo. `item` is one entry from the
+// fotoyu-creations-list response (filter: 'resend') - needs at least
+// content_id, title, url (FotoYu's low-res fallback copy).
+//
+// `opts.localFilePath`: an exact file the user picked for THIS photo (via
+// the per-card "Pilih File Asli" button) - always preferred when present.
+// `opts.localSearchDir`: legacy folder-search fallback, kept for callers
+// that still want it, but the UI no longer exposes a global folder picker.
+// `opts.allowLowResFallback`: MUST be explicitly true for this function to
+// fall back to FotoYu's own (compressed) copy and upscale it. Without a
+// real source and without this flag, this returns `needsSource: true`
+// instead of silently sending a downgraded file - added 2026-08-16 after
+// the user raised a real concern about buyers receiving upscaled low-res
+// photos without anyone realizing it happened.
+async function resendSoldPhoto(token, item, opts = {}) {
+  const { localFilePath, localSearchDir, allowLowResFallback } = opts;
+  const cacheDir = path.join(app.getPath('temp'), 'picdrop-resend');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const workingSource = path.join(cacheDir, `source-${item.content_id}${path.extname(item.title) || '.jpg'}`);
+  const resizedPath = path.join(cacheDir, `resized-${item.content_id}.jpeg`);
+
+  try {
+    let sourcePath = null;
+    if (localFilePath && fs.existsSync(localFilePath)) {
+      sourcePath = localFilePath;
+    } else if (localSearchDir) {
+      sourcePath = findLocalFileByTitle(localSearchDir, item.title);
+    }
+
+    let usedFallback = false;
+    if (sourcePath) {
+      fs.copyFileSync(sourcePath, workingSource);
+    } else if (allowLowResFallback) {
+      usedFallback = true;
+      await downloadFotoyuLowRes(item.url, workingSource);
+    } else {
+      // No real source and no permission to fall back - stop here rather
+      // than guessing. The renderer is expected to ask the user what to
+      // do next (pick a file, or explicitly accept the low-res fallback)
+      // and retry with the answer.
+      return { ok: false, needsSource: true, error: 'File asli belum dipilih/tidak ditemukan' };
+    }
+
+    const resized = await resizeOrAiUpscale(workingSource, resizedPath);
+
+    const linkResp = await fotoyuRequest('/gs/v2/creations/resend/link', 'POST', token, {
+      content: { size: resized.size, height: resized.height, width: resized.width, extension: 'jpeg' },
+      content_id: item.content_id,
+    });
+    const resendLink = linkResp.result && linkResp.result.resend_link;
+    if (!resendLink) throw new Error('FotoYu tidak mengirim resend_link');
+
+    await putToFotoyuStorage(resendLink, resizedPath, resized.width, resized.height, 'image/jpeg');
+
+    const confirmResp = await fotoyuRequest('/gs/v2/creations/resend', 'POST', token, {
+      content: resendLink,
+      content_id: item.content_id,
+      height: resized.height,
+      width: resized.width,
+      size: resized.size,
+    });
+    const ok = confirmResp && confirmResp.message === 'OK';
+
+    // Small preview of the ACTUAL file that got sent, captured before
+    // cleanup deletes it - lets the UI show a real before/after (low-res
+    // FotoYu thumbnail vs this) instead of just a text status. Kept small
+    // (400px wide, quality 70) since it only needs to travel over IPC and
+    // render in a comparison view, not be a usable file itself.
+    let preview = null;
+    if (ok) {
+      try {
+        const previewBuffer = await sharp(resizedPath).resize(400).jpeg({ quality: 70 }).toBuffer();
+        preview = previewBuffer.toString('base64');
+      } catch (e) { /* best-effort - comparison view just won't have a preview if this fails */ }
+    }
+
+    return { ok, usedFallback, usedAi: resized.usedAi, preview, error: ok ? null : 'Server menolak (bukan pesan OK)' };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  } finally {
+    try { fs.unlinkSync(workingSource); } catch (e) { /* best-effort */ }
+    try { fs.unlinkSync(resizedPath); } catch (e) { /* best-effort */ }
+  }
+}
+
+// Single-photo entry point for the "Foto Terjual" page's per-card "Kirim
+// Hires" banner.
+ipcMain.handle('fotoyu-resend-photo', async (event, { token, item, localFilePath, localSearchDir, allowLowResFallback }) => {
+  return resendSoldPhoto(token, item, { localFilePath, localSearchDir, allowLowResFallback });
+});
+
+// Bulk entry point for "Kirim Ulang Sekaligus" - processes sequentially
+// (not in parallel) since each photo already does its own resize + upload
+// + two API round-trips; running many at once would mostly just contend
+// for the same disk/network without meaningfully speeding things up, and
+// keeps progress reporting simple. `fileMap` is an optional
+// {content_id: filePath} object built by the renderer from whatever the
+// user picked per-card before starting the bulk send.
+ipcMain.handle('fotoyu-resend-photos-bulk', async (event, { token, items, fileMap, allowLowResFallback }) => {
+  const results = [];
+  for (let i = 0; i < items.length; i++) {
+    const localFilePath = fileMap && fileMap[items[i].content_id];
+    const result = await resendSoldPhoto(token, items[i], { localFilePath, allowLowResFallback });
+    results.push({ content_id: items[i].content_id, ...result });
+    mainWindow.webContents.send('resend-bulk-progress', {
+      done: i + 1, total: items.length, contentId: items[i].content_id, ok: result.ok, needsSource: result.needsSource, usedAi: result.usedAi, usedFallback: result.usedFallback, error: result.error,
+    });
+  }
+  return { ok: true, results };
+});
 // ---- End FotoYu API integration ----
 
 let uploadCancelled = false;

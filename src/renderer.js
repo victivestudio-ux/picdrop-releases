@@ -146,6 +146,9 @@ navItems.forEach((btn) => {
     if (btn.dataset.page === 'dashboard') {
       loadDashboardSales();
     }
+    if (btn.dataset.page === 'resend') {
+      loadResendList();
+    }
   });
 });
 
@@ -2189,14 +2192,26 @@ function renderNotifPanel() {
     return;
   }
   list.innerHTML = notifItems.map((n) => `
-    <div class="topbar-notif-item">
+    <div class="topbar-notif-item" data-content-id="${n.contentId}" style="cursor:pointer;">
       <div class="topbar-notif-item-icon">💰</div>
       <div>
-        <div class="topbar-notif-item-title">Foto kamu terjual${n.price ? ` — ${formatRupiah(n.price)}` : ''}</div>
+        <div class="topbar-notif-item-title">${n.title || 'Foto kamu terjual'}${n.price ? ` — ${formatRupiah(n.price)}` : ''}</div>
+        <div class="hint-text" style="font-size:12px;">${n.eventName ? `📍 ${n.eventName}` : ''}</div>
         <div class="topbar-notif-item-time">${formatRelativeTime(n.purchasedAt)}</div>
       </div>
     </div>
   `).join('');
+
+  // Klik notifikasi manapun langsung buka halaman "Kirim Ulang" dan tutup
+  // panel dropdown-nya - foto yang barusan diklik memang belum tentu jadi
+  // baris pertama di sana (halaman itu urut dari yang paling lama), tapi
+  // ini tetap jalan tercepat menuju alur kirim ulang tanpa perlu navigasi manual.
+  list.querySelectorAll('.topbar-notif-item').forEach((el) => {
+    el.addEventListener('click', () => {
+      document.getElementById('topbarNotifPanel').style.display = 'none';
+      document.querySelector('.nav-item[data-page="resend"]')?.click();
+    });
+  });
 }
 
 async function checkNewSales() {
@@ -2209,6 +2224,8 @@ async function checkNewSales() {
     if (res.newSales.length > 0) {
       const fresh = res.newSales.map((it) => ({
         contentId: it.content_id,
+        title: it.title || null,
+        eventName: it.eventName || null,
         price: it.price ?? it.final_price ?? null,
         purchasedAt: it.purchased_at || null,
       }));
@@ -2343,3 +2360,560 @@ document.getElementById('dashboardSalesRevealBtn')?.addEventListener('click', fu
 });
 
 loadDashboardSales();
+
+// =====================================================================
+// FOTO TERJUAL — "Kirim Hires" (auto-resend sold photos, added 2026-08-16)
+// =====================================================================
+let resendItems = [];
+// contentId -> local file path the user explicitly picked for that photo.
+// Always preferred over any fallback - nothing here ever gets guessed.
+let resendManualFiles = {};
+// contentId set - photos checked for the "pick one folder, match many"
+// bulk flow. Non-empty selection flips the bulk button into folder-pick
+// mode (see updateBulkButtonMode below).
+let resendSelected = new Set();
+// Checkboxes stay hidden until the user clicks "Kirim Ulang Sekaligus"
+// once to enter selection mode — added 2026-08-16 per user request, so
+// the grid doesn't show selection UI nobody asked for by default.
+let resendSelectMode = false;
+
+function formatResendDate(iso) {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+  } catch (e) {
+    return '';
+  }
+}
+
+function renderResendList() {
+  const list = document.getElementById('resendList');
+  const countEl = document.getElementById('resendCount');
+  const badge = document.getElementById('resendNavBadge');
+  const allBtn = document.getElementById('resendAllBtn');
+  if (!list) return;
+
+  if (countEl) countEl.textContent = resendItems.length;
+  if (badge) {
+    if (resendItems.length > 0) {
+      badge.textContent = resendItems.length > 9 ? '9+' : resendItems.length;
+      badge.style.display = 'inline-block';
+    } else {
+      badge.style.display = 'none';
+    }
+  }
+  if (allBtn) allBtn.style.display = resendItems.length > 0 ? 'block' : 'none';
+
+  if (resendItems.length === 0) {
+    list.innerHTML = '<div class="hint-text" style="padding:16px 0; grid-column:1/-1;">Tidak ada foto yang perlu dikirim ulang saat ini. 🎉</div>';
+    updateBulkButtonMode();
+    return;
+  }
+
+  // Card layout meniru tampilan grid FotoYu sendiri: thumbnail persegi
+  // dengan pita merah "Kirim Ulang Hi-res" di atasnya (klik pita = kirim
+  // langsung), checkbox bulat di pojok kiri atas (centang untuk masuk mode
+  // "kirim sekaligus dari satu folder"), nama file + tanggal + tombol
+  // "Pilih File" per foto di bawah.
+  list.innerHTML = resendItems.map((item) => {
+    const pickedPath = resendManualFiles[item.content_id];
+    const pickedName = pickedPath ? pickedPath.split(/[\\/]/).pop() : null;
+    const checked = resendSelected.has(item.content_id) ? 'checked' : '';
+    const checkboxHtml = resendSelectMode
+      ? `<input type="checkbox" class="resend-card-select" data-content-id="${item.content_id}" ${checked} style="position:absolute; top:8px; left:8px; width:20px; height:20px; cursor:pointer; z-index:2;" />`
+      : '';
+    return `
+    <div class="resend-card" data-content-id="${item.content_id}" style="border-radius:10px; overflow:hidden; background:var(--card-bg, #1a1a22); border:1px solid var(--border, #2a2a35);">
+      <div class="resend-card-thumb" style="position:relative; aspect-ratio:1/1; cursor:pointer;">
+        <img src="${item.url}" style="width:100%; height:100%; object-fit:cover; display:block;" />
+        ${checkboxHtml}
+        <div class="resend-card-banner" style="position:absolute; top:0; left:0; right:0; background:#a4145a; color:#fff; font-size:12px; font-weight:600; padding:6px 8px; display:flex; align-items:center; gap:4px; ${resendSelectMode ? 'padding-left:34px;' : ''}">
+          <span>⚠</span><span class="resend-card-banner-text">Kirim Ulang Hi-res</span>
+        </div>
+      </div>
+      <div style="padding:8px 10px;">
+        <div style="font-weight:600; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${item.title}</div>
+        <div class="hint-text" style="font-size:12px; margin-bottom:6px;">${formatResendDate(item.original_at)}</div>
+        <button class="btn btn-outline btn-sm resend-pick-file-btn" data-content-id="${item.content_id}" style="width:100%; font-size:12px; padding:4px 6px;">
+          ${pickedName ? `✓ ${pickedName}` : '📁 Pilih File'}
+        </button>
+      </div>
+    </div>
+  `;
+  }).join('');
+
+  list.querySelectorAll('.resend-card-thumb').forEach((thumb) => {
+    thumb.addEventListener('click', (e) => {
+      if (e.target.classList.contains('resend-card-select')) return; // checkbox punya handler sendiri
+      const card = thumb.closest('.resend-card');
+      resendOnePhoto(card.dataset.contentId);
+    });
+  });
+  list.querySelectorAll('.resend-pick-file-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      pickResendFile(btn.dataset.contentId);
+    });
+  });
+  list.querySelectorAll('.resend-card-select').forEach((cb) => {
+    cb.addEventListener('click', (e) => e.stopPropagation()); // jangan sampai trigger kirim satuan
+    cb.addEventListener('change', () => {
+      const id = cb.dataset.contentId;
+      if (cb.checked) resendSelected.add(id); else resendSelected.delete(id);
+      updateBulkButtonMode();
+    });
+  });
+
+  updateBulkButtonMode();
+}
+
+async function pickResendFile(contentId) {
+  const picked = await window.api.pickFiles('photo');
+  if (!picked || picked.length === 0) return;
+  const item = resendItems.find((it) => it.content_id === contentId);
+  const filePath = picked[0].path;
+
+  if (item && item.url) {
+    const check = await window.api.fotoyuCheckPhotoMatch(item.url, filePath);
+    // Only block on a CONFIRMED mismatch (check.ok && !check.match). A
+    // failed check (network hiccup downloading the reference thumbnail)
+    // should never block a legitimate file - just skip verification.
+    if (check.ok && !check.match) {
+      showStyledAlert(
+        'Foto tidak cocok',
+        `"${picked[0].name}" bukan foto yang sama dengan "${item.title}" (isinya beda). Pilih file yang benar.`
+      );
+      return;
+    }
+  }
+
+  resendManualFiles[contentId] = filePath;
+  renderResendList();
+
+  // Preview sebelum kirim, biar bisa dicek dulu hasilnya cocok — bukan
+  // hasil upscale final (itu baru muncul setelah beneran dikirim), cuma
+  // thumbnail cepat dari file yang baru dipilih.
+  if (item) {
+    const thumb = await window.api.getThumbnailFull(filePath);
+    if (thumb.ok) {
+      // Kasih tahu kalau nama file beda dari nama aslinya di FotoYu, tapi
+      // isinya tetap lolos verifikasi sebagai foto yang sama — bukan
+      // masalah, cuma info netral biar user tahu file mana yang kepakai.
+      const filenameDiffers = picked[0].name.toLowerCase() !== item.title.toLowerCase();
+      const note = filenameDiffers
+        ? `ℹ Nama file beda ("${picked[0].name}" vs "${item.title}"), tapi isi fotonya sama — tetap diterima.`
+        : null;
+      showComparisonModal(
+        [{ title: item.title, lowResUrl: item.url, hiResSrc: thumb.dataUrl, note }],
+        { onUpload: () => resendOnePhoto(contentId) }
+      );
+    }
+  }
+}
+
+// Updates one card's red banner text/color while a single resend is in
+// progress or just finished — kept as a small helper so both the
+// single-photo and bulk flows can share it.
+function setResendRowStatus(contentId, text) {
+  const card = document.querySelector(`.resend-card[data-content-id="${contentId}"]`);
+  const banner = card?.querySelector('.resend-card-banner');
+  const bannerText = card?.querySelector('.resend-card-banner-text');
+  if (!banner || !bannerText) return;
+  if (text === 'Mengirim…') {
+    bannerText.textContent = 'Mengirim…';
+    banner.style.background = '#8a8a94';
+  } else if (text && text.startsWith('✓')) {
+    bannerText.textContent = text.replace('✓ ', '');
+    banner.style.background = '#1a9e5c';
+  } else if (text && text.startsWith('✗')) {
+    bannerText.textContent = 'Gagal, coba lagi';
+    banner.style.background = '#a4145a';
+  } else {
+    // Reset/cancel — kembali ke tampilan default, bukan dibiarkan
+    // nyangkut di status terakhir (mis. "Mengirim…" kalau user batal).
+    bannerText.textContent = 'Kirim Ulang Hi-res';
+    banner.style.background = '#a4145a';
+  }
+}
+
+// Builds the success banner text based on which upscale path was used, so
+// the user can tell at a glance whether a given send used the (paid) AI
+// upscale, the free Lanczos fallback, or neither (a manually-picked file
+// at high enough native resolution needed no upscale at all).
+function resendStatusLabel(res) {
+  if (!res.ok) return `✗ Gagal: ${res.error}`;
+  if (res.usedAi) return '✓ Terkirim (AI upscale)';
+  if (res.usedFallback) return '✓ Terkirim (fallback FotoYu)';
+  return '✓ Terkirim';
+}
+
+async function loadResendList() {
+  const token = document.getElementById('apiToken')?.value || '';
+  if (!token) return;
+  const list = document.getElementById('resendList');
+  if (list) list.innerHTML = '<div class="hint-text" style="padding:16px 0;">Memuat…</div>';
+  const res = await window.api.fotoyuCreationsList('', 1, token, 'resend');
+  if (!res.ok) {
+    if (list) list.innerHTML = `<div class="hint-text" style="padding:16px 0;">Gagal memuat: ${res.error}</div>`;
+    return;
+  }
+  resendItems = res.items;
+  renderResendList();
+}
+
+// Single-photo send. If the user hasn't picked a file for this photo yet,
+// this NEVER silently falls back to FotoYu's low-res copy — it asks first,
+// via a plain confirm() dialog (kept deliberately simple: this only fires
+// on an explicit user click, so a native dialog is fine here).
+// Custom warning modal (added 2026-08-16, replaces native confirm() which
+// can't be colored) — vivid amber banner so this doesn't blend in with a
+// plain OS dialog, short text since the long version was hard to skim.
+function showFallbackWarningModal(title) {
+  return new Promise((resolve) => {
+    const existing = document.getElementById('resendFallbackWarnOverlay');
+    if (existing) existing.remove();
+
+    const overlay = document.createElement('div');
+    overlay.id = 'resendFallbackWarnOverlay';
+    overlay.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.7); z-index:1001; display:flex; align-items:center; justify-content:center; padding:24px;';
+    overlay.innerHTML = `
+      <div style="background:var(--card-bg, #1a1a22); border-radius:12px; max-width:420px; width:100%; overflow:hidden;">
+        <div style="background:#e6a700; color:#1a1a22; padding:14px 18px; font-weight:700; font-size:15px; display:flex; justify-content:space-between; align-items:center; gap:10px;">
+          <span>⚠ File "${title}" tidak ketemu</span>
+          <button id="fallbackCloseXBtn" style="background:none; border:none; font-size:18px; font-weight:700; cursor:pointer; color:#1a1a22; line-height:1;">×</button>
+        </div>
+        <div style="padding:16px 18px; font-size:14px; line-height:1.5;">
+          Cek dulu: ada di SSD/HD eksternal yang belum dicolok?
+        </div>
+        <div style="display:flex; gap:10px; padding:0 18px 18px;">
+          <button id="fallbackPickBtn" class="btn btn-primary btn-sm" style="flex:1;">Pilih File</button>
+          <button id="fallbackProceedBtn" class="btn btn-outline btn-sm" style="flex:1; border-color:#a4145a; color:#a4145a;">Kirim Upscale by Picdrop</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const finish = (result) => { overlay.remove(); resolve(result); };
+    document.getElementById('fallbackCloseXBtn')?.addEventListener('click', () => finish('cancel'));
+    document.getElementById('fallbackPickBtn')?.addEventListener('click', () => finish('pick'));
+    document.getElementById('fallbackProceedBtn')?.addEventListener('click', () => finish('proceed'));
+  });
+}
+
+async function resendOnePhoto(contentId) {
+  const token = document.getElementById('apiToken')?.value || '';
+  const item = resendItems.find((it) => it.content_id === contentId);
+  if (!token || !item) return;
+
+  const localFilePath = resendManualFiles[contentId];
+  setResendRowStatus(contentId, 'Mengirim…');
+  let res = await window.api.fotoyuResendPhoto(token, item, { localFilePath, allowLowResFallback: false });
+
+  if (res.needsSource) {
+    const choice = await showFallbackWarningModal(item.title);
+    if (choice === 'cancel') {
+      setResendRowStatus(contentId, '');
+      return;
+    }
+    if (choice === 'pick') {
+      setResendRowStatus(contentId, '');
+      pickResendFile(contentId);
+      return;
+    }
+    setResendRowStatus(contentId, 'Mengirim…');
+    res = await window.api.fotoyuResendPhoto(token, item, { allowLowResFallback: true });
+  }
+
+  if (res.ok) {
+    setResendRowStatus(contentId, resendStatusLabel(res));
+    if (res.preview) showComparisonModal([{ title: item.title, lowResUrl: item.url, hiResBase64: res.preview }]);
+    resendItems = resendItems.filter((it) => it.content_id !== contentId);
+    delete resendManualFiles[contentId];
+    setTimeout(renderResendList, 1200); // biar sempat lihat status ✓ dulu sebelum kartu hilang
+  } else {
+    setResendRowStatus(contentId, `✗ Gagal: ${res.error}`);
+  }
+}
+
+// Before/after comparison modal (added 2026-08-16, user request) — built
+// dynamically instead of static markup in index.html, since it only needs
+// to exist while shown. `pairs`: [{ title, lowResUrl, hiResBase64 }, …] -
+// one row per successfully-resent photo, low-res FotoYu thumbnail on the
+// left, the ACTUAL file that just got sent (small preview) on the right.
+function showComparisonModal(pairs, opts = {}) {
+  const existing = document.getElementById('resendComparisonOverlay');
+  if (existing) existing.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'resendComparisonOverlay';
+  overlay.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.7); z-index:1000; display:flex; align-items:center; justify-content:center; padding:24px;';
+
+  // Kotak gambar kiri & kanan dipaksa SAMA UKURAN (box tetap, object-fit:
+  // contain) supaya keduanya tampil di ukuran yang sama persis, terlepas
+  // dari rasio aspek aslinya masing-masing — sebelumnya kotak kanan
+  // (thumbnail persegi) kelihatan lebih kecil dari kiri (foto penuh).
+  const boxStyle = 'width:100%; height:320px; display:flex; align-items:center; justify-content:center; background:#000; border-radius:8px; overflow:hidden;';
+  const imgStyle = 'max-width:100%; max-height:100%; object-fit:contain;';
+
+  const rows = pairs.map((p) => {
+    const hiSrc = p.hiResSrc || `data:image/jpeg;base64,${p.hiResBase64}`;
+    const hiLabel = p.hiResSrc ? 'File yang dipilih (preview cepat)' : 'Hi-res (yang dikirim)';
+    return `
+    <div style="display:flex; align-items:center; gap:16px; padding:12px 0; border-bottom:1px solid var(--border, #2a2a35);">
+      <div style="flex:1; text-align:center;">
+        <div class="hint-text" style="margin-bottom:6px;">Low-res (sebelum)</div>
+        <div style="${boxStyle}"><img src="${p.lowResUrl}" style="${imgStyle}" /></div>
+      </div>
+      <div style="font-size:24px;">→</div>
+      <div style="flex:1; text-align:center;">
+        <div class="hint-text" style="margin-bottom:6px;">${hiLabel}</div>
+        <div style="${boxStyle}"><img src="${hiSrc}" style="${imgStyle}" /></div>
+      </div>
+    </div>
+    <div style="text-align:center; font-size:12px; margin-bottom:8px;" class="hint-text">${p.title}</div>
+    ${p.note ? `<div style="text-align:center; font-size:12px; margin-bottom:8px; color:#4fc3f7;">${p.note}</div>` : ''}
+  `;
+  }).join('');
+
+  const uploadBtnHtml = opts.onUpload
+    ? `<button id="resendComparisonUploadBtn" class="btn btn-primary btn-sm">📤 Upload</button>`
+    : '';
+
+  overlay.innerHTML = `
+    <div style="background:var(--card-bg, #1a1a22); border-radius:12px; padding:20px; max-width:800px; width:100%; max-height:85vh; overflow-y:auto;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:10px;">
+        <div style="font-weight:700; font-size:16px;">Perbandingan sebelum &amp; sesudah</div>
+        <div style="display:flex; gap:8px;">
+          ${uploadBtnHtml}
+          <button id="resendComparisonCloseBtn" class="btn btn-outline btn-sm">Tutup</button>
+        </div>
+      </div>
+      ${rows}
+      <div id="resendComparisonUploadStatus" class="hint-text" style="text-align:center; margin-top:8px;"></div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  const close = () => overlay.remove();
+  document.getElementById('resendComparisonCloseBtn')?.addEventListener('click', close);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+
+  // Klik "Upload" langsung jalankan pengiriman sebenarnya dari dalam
+  // modal ini — popup otomatis tertutup begitu proses kirim selesai
+  // (baik sukses maupun gagal, supaya user tidak nyangkut).
+  document.getElementById('resendComparisonUploadBtn')?.addEventListener('click', async (e) => {
+    const btn = e.target;
+    const statusEl = document.getElementById('resendComparisonUploadStatus');
+    btn.disabled = true;
+    if (statusEl) statusEl.textContent = 'Mengirim…';
+    await opts.onUpload();
+    close();
+  });
+}
+
+document.getElementById('resendRefreshBtn')?.addEventListener('click', loadResendList);
+
+// Bulk button has 3 states now (added 2026-08-16, checkboxes hidden by
+// default per user request):
+//   'enter'  - not in selection mode yet. Click reveals checkboxes on
+//              every card (selection mode on) without sending anything.
+//   'cancel' - selection mode on, nothing checked yet. Click exits
+//              selection mode (hides checkboxes again).
+//   'folder' - selection mode on, ≥1 checked. Click opens the folder
+//              picker and runs the match+verify+send flow.
+function updateBulkButtonMode() {
+  const btn = document.getElementById('resendAllBtn');
+  if (!btn) return;
+  if (!resendSelectMode) {
+    btn.textContent = '📤 Kirim Ulang Sekaligus';
+    btn.dataset.mode = 'enter';
+  } else if (resendSelected.size > 0) {
+    btn.textContent = `📁 Pilih Folder (${resendSelected.size} dipilih)`;
+    btn.dataset.mode = 'folder';
+  } else {
+    btn.textContent = '❌ Batal Pilih';
+    btn.dataset.mode = 'cancel';
+  }
+}
+
+async function runBulkSend(itemsToSend, fileMap, allowLowResFallback) {
+  const token = document.getElementById('apiToken')?.value || '';
+  const btn = document.getElementById('resendAllBtn');
+  const statusEl = document.getElementById('resendBulkStatus');
+  if (btn) btn.disabled = true;
+  if (statusEl) { statusEl.style.display = 'block'; statusEl.textContent = `Mengirim 0/${itemsToSend.length}…`; }
+
+  const res = await window.api.fotoyuResendPhotosBulk(token, itemsToSend, { fileMap, allowLowResFallback });
+
+  if (btn) btn.disabled = false;
+  if (statusEl) {
+    const okCount = (res.results || []).filter((r) => r.ok).length;
+    statusEl.textContent = `Selesai: ${okCount}/${res.results.length} berhasil dikirim.`;
+    setTimeout(() => { statusEl.style.display = 'none'; }, 5000);
+  }
+
+  const pairs = (res.results || [])
+    .filter((r) => r.ok && r.preview)
+    .map((r) => {
+      const item = itemsToSend.find((it) => it.content_id === r.content_id);
+      return item ? { title: item.title, lowResUrl: item.url, hiResBase64: r.preview } : null;
+    })
+    .filter(Boolean);
+  if (pairs.length > 0) showComparisonModal(pairs);
+
+  resendSelected.clear();
+  resendSelectMode = false;
+  loadResendList();
+}
+
+// Mode "folder": pick ONE folder, Picdrop finds each checked photo's file
+// inside it by name, verifies content (never trusts filename alone - same
+// dHash check as the single-file picker), then sends the verified matches
+// automatically. Items that don't match or aren't found are skipped and
+// reported, never force-sent.
+async function bulkPickFolderAndSend() {
+  const folder = await window.api.pickFolder();
+  if (!folder) return;
+
+  const checkedItems = resendItems.filter((it) => resendSelected.has(it.content_id));
+  const statusEl = document.getElementById('resendBulkStatus');
+  if (statusEl) { statusEl.style.display = 'block'; statusEl.textContent = `Mencocokkan ${checkedItems.length} foto dengan isi folder…`; }
+
+  const matchRes = await window.api.fotoyuMatchFilesInFolder(folder, checkedItems.map((it) => ({ content_id: it.content_id, title: it.title, url: it.url })));
+  if (!matchRes.ok) {
+    if (statusEl) statusEl.style.display = 'none';
+    alert(`Gagal mencocokkan file: ${matchRes.error}`);
+    return;
+  }
+
+  const fileMap = {};
+  const matched = [];
+  const notFound = [];
+  const mismatched = [];
+  const renamedMatches = []; // { content_id, title, matchedFilename }
+  matchRes.results.forEach((r) => {
+    if (r.status === 'matched' || r.status === 'matched_unverified') {
+      fileMap[r.content_id] = r.filePath;
+      matched.push(r.content_id);
+    } else if (r.status === 'renamed_match') {
+      fileMap[r.content_id] = r.filePath;
+      matched.push(r.content_id);
+      const item = checkedItems.find((it) => it.content_id === r.content_id);
+      renamedMatches.push({ content_id: r.content_id, title: item?.title, matchedFilename: r.matchedFilename });
+    } else if (r.status === 'not_found') {
+      notFound.push(r.content_id);
+    } else if (r.status === 'mismatch') {
+      mismatched.push(r.content_id);
+    }
+  });
+
+  if (matched.length === 0) {
+    if (statusEl) statusEl.style.display = 'none';
+    showStyledAlert(
+      'Tidak ada foto yang cocok',
+      `Tidak ketemu: ${notFound.length}. Beda isi: ${mismatched.length}.\nCek SSD/HD eksternal yang belum dicolok, lalu coba lagi.`
+    );
+    return;
+  }
+
+  // Selalu kasih tahu kalau ada yang ketemu lewat nama file BEDA (bukan
+  // cuma saat ada masalah lain) — ini kabar netral/positif, bukan
+  // peringatan, tapi user tetap perlu tahu file mana yang sebenarnya dipakai.
+  if (notFound.length > 0 || mismatched.length > 0 || renamedMatches.length > 0) {
+    const summary = [];
+    if (renamedMatches.length > 0) {
+      const list = renamedMatches.map((r) => `"${r.title}" ← "${r.matchedFilename}"`).join(', ');
+      summary.push(`${renamedMatches.length} ketemu dengan NAMA BEDA tapi ISI SAMA (tetap dikirim): ${list}`);
+    }
+    if (notFound.length > 0) summary.push(`${notFound.length} tidak ketemu (dilewati)`);
+    if (mismatched.length > 0) summary.push(`${mismatched.length} beda isi (ditolak)`);
+    const proceed = await showStyledConfirm(
+      `${matched.length} foto siap dikirim`,
+      `${summary.join('. ')}.\n\nLanjut kirim?`
+    );
+    if (!proceed) { if (statusEl) statusEl.style.display = 'none'; return; }
+  }
+
+  const itemsToSend = checkedItems.filter((it) => fileMap[it.content_id]);
+  await runBulkSend(itemsToSend, fileMap, false);
+}
+
+// Short, amber-themed alert/confirm pair (same visual language as
+// showFallbackWarningModal) used for the bulk folder-match summary.
+function showStyledAlert(title, message) {
+  const overlay = document.createElement('div');
+  overlay.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.7); z-index:1001; display:flex; align-items:center; justify-content:center; padding:24px;';
+  overlay.innerHTML = `
+    <div style="background:var(--card-bg, #1a1a22); border-radius:12px; max-width:420px; width:100%; overflow:hidden;">
+      <div style="background:#e6a700; color:#1a1a22; padding:14px 18px; font-weight:700; font-size:15px;">⚠ ${title}</div>
+      <div style="padding:16px 18px; font-size:14px; line-height:1.5; white-space:pre-line;">${message}</div>
+      <div style="padding:0 18px 18px;"><button id="styledAlertOkBtn" class="btn btn-primary btn-sm" style="width:100%;">Oke</button></div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  document.getElementById('styledAlertOkBtn')?.addEventListener('click', () => overlay.remove());
+}
+
+function showStyledConfirm(title, message) {
+  return new Promise((resolve) => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.7); z-index:1001; display:flex; align-items:center; justify-content:center; padding:24px;';
+    overlay.innerHTML = `
+      <div style="background:var(--card-bg, #1a1a22); border-radius:12px; max-width:420px; width:100%; overflow:hidden;">
+        <div style="background:#e6a700; color:#1a1a22; padding:14px 18px; font-weight:700; font-size:15px;">⚠ ${title}</div>
+        <div style="padding:16px 18px; font-size:14px; line-height:1.5; white-space:pre-line;">${message}</div>
+        <div style="display:flex; gap:10px; padding:0 18px 18px;">
+          <button id="styledConfirmYesBtn" class="btn btn-primary btn-sm" style="flex:1;">Lanjut</button>
+          <button id="styledConfirmNoBtn" class="btn btn-outline btn-sm" style="flex:1;">Batal</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    const finish = (result) => { overlay.remove(); resolve(result); };
+    document.getElementById('styledConfirmYesBtn')?.addEventListener('click', () => finish(true));
+    document.getElementById('styledConfirmNoBtn')?.addEventListener('click', () => finish(false));
+  });
+}
+
+document.getElementById('resendAllBtn')?.addEventListener('click', () => {
+  const btn = document.getElementById('resendAllBtn');
+  const mode = btn?.dataset.mode;
+  if (mode === 'folder') {
+    bulkPickFolderAndSend();
+  } else if (mode === 'cancel') {
+    resendSelectMode = false;
+    resendSelected.clear();
+    renderResendList();
+  } else {
+    // 'enter' - first click just reveals the checkboxes, doesn't send
+    // anything yet.
+    resendSelectMode = true;
+    renderResendList();
+  }
+});
+
+window.api.onResendBulkProgress?.((data) => {
+  const statusEl = document.getElementById('resendBulkStatus');
+  if (statusEl) statusEl.textContent = `Mengirim ${data.done}/${data.total}…`;
+  setResendRowStatus(data.contentId, resendStatusLabel(data));
+});
+
+loadResendList();
+
+// =====================================================================
+// AI UPSCALE STATUS (local Real-ESRGAN, added 2026-08-16)
+// =====================================================================
+async function updateRealesrganStatusLabel() {
+  const label = document.getElementById('realesrganStatusLabel');
+  if (!label) return;
+  const res = await window.api.checkRealesrganAvailable();
+  if (res.ok && res.available) {
+    label.textContent = '✓ Aktif';
+    label.style.color = '#1a9e5c';
+  } else {
+    label.textContent = '✗ Belum terpasang';
+    label.style.color = '#a4145a';
+  }
+}
+
+updateRealesrganStatusLabel();

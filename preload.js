@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('api', {
   listFiles: (folderPath, mode, recursive) => ipcRenderer.invoke('list-files', { folderPath, mode, recursive }),
   getExifDate: (filePath) => ipcRenderer.invoke('get-exif-date', filePath),
   getThumbnail: (filePath) => ipcRenderer.invoke('get-thumbnail', filePath),
+  getThumbnailFull: (filePath) => ipcRenderer.invoke('get-thumbnail-full', filePath),
   systemStats: () => ipcRenderer.invoke('system-stats'),
   startUpload: (files, config) => ipcRenderer.invoke('start-upload', { files, config }),
   uploadControl: (action) => ipcRenderer.invoke('upload-control', action),
@@ -27,6 +28,14 @@ contextBridge.exposeInMainWorld('api', {
   fotoyuCreationsCounts: (date, token) => ipcRenderer.invoke('fotoyu-creations-counts', { date, token }),
   fotoyuCreationsList: (date, page, token, filter) => ipcRenderer.invoke('fotoyu-creations-list', { date, page, token, filter }),
   fotoyuCreationDetails: (contentId, token) => ipcRenderer.invoke('fotoyu-creation-details', { contentId, token }),
+  fotoyuResendPhoto: (token, item, opts) => ipcRenderer.invoke('fotoyu-resend-photo', { token, item, localFilePath: opts?.localFilePath, localSearchDir: opts?.localSearchDir, allowLowResFallback: opts?.allowLowResFallback }),
+  fotoyuResendPhotosBulk: (token, items, opts) => ipcRenderer.invoke('fotoyu-resend-photos-bulk', { token, items, fileMap: opts?.fileMap, allowLowResFallback: opts?.allowLowResFallback }),
+  checkRealesrganAvailable: () => ipcRenderer.invoke('check-realesrgan-available'),
+  fotoyuCheckPhotoMatch: (referenceUrl, localFilePath) => ipcRenderer.invoke('fotoyu-check-photo-match', { referenceUrl, localFilePath }),
+  fotoyuMatchFilesInFolder: (folderPath, items) => ipcRenderer.invoke('fotoyu-match-files-in-folder', { folderPath, items }),
+  onResendBulkProgress: (callback) => {
+    ipcRenderer.on('resend-bulk-progress', (event, data) => callback(data));
+  },
   fotoyuTopEventsBySales: (token) => ipcRenderer.invoke('fotoyu-top-events-by-sales', { token }),
   onTopEventsProgress: (callback) => {
     ipcRenderer.on('top-events-progress', (event, data) => callback(data));

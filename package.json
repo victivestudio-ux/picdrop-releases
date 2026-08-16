@@ -1,6 +1,6 @@
 {
   "name": "picdrop-upload-assistant",
-  "version": "0.1.74",
+  "version": "0.1.80",
   "description": "Desktop batch photo upload dashboard for FotoYu.",
   "main": "main.js",
   "scripts": {
@@ -50,6 +50,13 @@
       "identity": null
     },
     "afterPack": "./scripts/removeMacPermissions.js",
+    "extraResources": [
+      {
+        "from": "resources/realesrgan",
+        "to": "realesrgan",
+        "filter": ["**/*"]
+      }
+    ],
     "dmg": {
       "title": "Picdrop Upload Assistant"
     },
