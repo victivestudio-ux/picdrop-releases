@@ -1866,6 +1866,35 @@ ipcMain.handle('check-realesrgan-available', async () => {
   return { ok: true, available: realesrganAvailable() };
 });
 
+// User-facing on/off switch for AI upscale (added 2026-08-16 — real-world
+// testing showed CPU-only machines can feel painfully slow even with the
+// 60s timeout below, since that's still up to 60s of waiting before it
+// falls back). Default true (opt-out, not opt-in) since AI upscale is
+// clearly better quality when it's fast enough - this just gives people
+// on slow hardware a way to skip straight to the fast Lanczos path.
+const AI_UPSCALE_ENABLED_FILE = path.join(app.getPath('userData'), 'ai-upscale-enabled.json');
+
+function isAiUpscaleEnabled() {
+  try {
+    return JSON.parse(fs.readFileSync(AI_UPSCALE_ENABLED_FILE, 'utf8')).enabled !== false;
+  } catch (e) {
+    return true; // belum pernah diatur - default nyala
+  }
+}
+
+ipcMain.handle('save-ai-upscale-enabled', async (event, enabled) => {
+  try {
+    fs.writeFileSync(AI_UPSCALE_ENABLED_FILE, JSON.stringify({ enabled }));
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+ipcMain.handle('load-ai-upscale-enabled', async () => {
+  return { ok: true, enabled: isAiUpscaleEnabled() };
+});
+
 // Runs the bundled realesrgan-ncnn-vulkan binary as a child process.
 // Always upscales 4x using the general-purpose photo model - Picdrop's
 // sold photos are real photographs, never anime/illustration, so there's
@@ -1920,7 +1949,7 @@ async function aiUpscaleImage(sourcePath, destPath) {
 // missing, crashed, unsupported GPU, etc.) - a sold photo must never fail
 // to send just because the local upscale tool had a hiccup.
 async function resizeOrAiUpscale(sourcePath, destPath) {
-  if (realesrganAvailable()) {
+  if (isAiUpscaleEnabled() && realesrganAvailable()) {
     try {
       const result = await aiUpscaleImage(sourcePath, destPath);
       // AI output might still land under RESEND_MIN_BYTES for a very small
@@ -1939,7 +1968,7 @@ async function resizeOrAiUpscale(sourcePath, destPath) {
   return { ...result, usedAi: false };
 }
 
-// Resizes (and, if needed, upscales) sourcePath until the resulting JPEG// Resizes (and, if needed, upscales) sourcePath until the resulting JPEG
+// Resizes (and, if needed, upscales) sourcePath until the resulting JPEG
 // clears RESEND_MIN_BYTES, writing the result to destPath. Tries
 // progressively larger multipliers of the source's own dimensions at
 // quality 95 - upscaling first (rather than jumping straight to max
@@ -2012,7 +2041,16 @@ async function resendSoldPhoto(token, item, opts = {}) {
       return { ok: false, needsSource: true, error: 'File asli belum dipilih/tidak ditemukan' };
     }
 
-    const resized = await resizeOrAiUpscale(workingSource, resizedPath);
+    // "Pertajam Otomatis" (AI upscale) is ONLY ever applied to the
+    // FALLBACK path (FotoYu's own low-res copy, used when the true
+    // original is genuinely lost/damaged) - never to a real source file
+    // the user picked or matched, even if that file happens to be under
+    // the 2.5MB floor. A genuinely-still-existing original always gets
+    // the plain Lanczos resize; AI enhancement is a rescue mechanism for
+    // missing originals, not a general quality boost.
+    const resized = usedFallback
+      ? await resizeOrAiUpscale(workingSource, resizedPath)
+      : { ...(await upscaleToMeetMinSize(workingSource, resizedPath)), usedAi: false };
 
     const linkResp = await fotoyuRequest('/gs/v2/creations/resend/link', 'POST', token, {
       content: { size: resized.size, height: resized.height, width: resized.width, extension: 'jpeg' },

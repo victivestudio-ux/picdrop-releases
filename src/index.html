@@ -490,9 +490,12 @@
         </header>
 
         <div class="panel" style="padding:16px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; flex-wrap:wrap; gap:10px;">
             <div class="panel-title" style="margin:0;">Daftar Foto (<span id="resendCount">0</span>)</div>
-            <button class="btn btn-outline btn-sm" id="resendRefreshBtn">🔄 Muat Ulang</button>
+            <div style="display:flex; align-items:center; gap:14px;">
+              <button class="btn btn-outline btn-sm" id="resendSelectAllBtn" style="display:none;">☑️ Pilih Semua</button>
+              <button class="btn btn-outline btn-sm" id="resendRefreshBtn">🔄 Muat Ulang</button>
+            </div>
           </div>
           <div id="resendBulkStatus" class="hint-text" style="margin-bottom:10px; display:none;"></div>
           <div id="resendList" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:14px;"></div>
@@ -662,11 +665,18 @@
 
         <div class="panel">
           <div class="panel-title-row">
-            <div class="panel-title">Upscale AI untuk Foto Terjual</div>
+            <div class="panel-title">Pertajam Otomatis (untuk File Asli yang Hilang)</div>
             <span class="hint-text" id="realesrganStatusLabel">Memeriksa…</span>
           </div>
-          <p class="hint-text">
-            "Kirim Hires" otomatis pakai AI (Real-ESRGAN, 100% lokal &amp; gratis) untuk memperbesar foto low-res/fallback — tidak perlu internet, tidak ada biaya, foto tidak pernah keluar dari komputer kamu. Kalau tidak tersedia (belum dipasang, atau gagal jalan), otomatis balik ke upscale biasa tanpa AI.
+          <p class="hint-text" style="margin-bottom:12px;">
+            Fitur ini HANYA aktif kalau file asli foto yang terjual sudah <b>hilang, terhapus, atau rusak</b>. File asli kamu selalu diutamakan — fitur ini cuma jaring pengaman terakhir, bukan dipakai buat foto yang file aslinya masih ada. Kalau aktif, Picdrop akan pertajam &amp; perbesar otomatis foto low-res dari FotoYu (100% lokal &amp; gratis, tidak perlu internet, foto tidak pernah keluar dari komputer kamu).
+          </p>
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer;">
+            <input type="checkbox" id="aiUpscaleEnabledToggle" checked />
+            Aktifkan Pertajam Otomatis
+          </label>
+          <p class="hint-text" style="margin-top:6px;">
+            Matikan ini kalau komputer kamu tidak punya GPU dan proses "Kirim Hires" terasa lambat — hasilnya kurang tajam, tapi jauh lebih cepat.
           </p>
         </div>
 

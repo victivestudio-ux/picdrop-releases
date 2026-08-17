@@ -31,6 +31,8 @@ contextBridge.exposeInMainWorld('api', {
   fotoyuResendPhoto: (token, item, opts) => ipcRenderer.invoke('fotoyu-resend-photo', { token, item, localFilePath: opts?.localFilePath, localSearchDir: opts?.localSearchDir, allowLowResFallback: opts?.allowLowResFallback }),
   fotoyuResendPhotosBulk: (token, items, opts) => ipcRenderer.invoke('fotoyu-resend-photos-bulk', { token, items, fileMap: opts?.fileMap, allowLowResFallback: opts?.allowLowResFallback }),
   checkRealesrganAvailable: () => ipcRenderer.invoke('check-realesrgan-available'),
+  saveAiUpscaleEnabled: (enabled) => ipcRenderer.invoke('save-ai-upscale-enabled', enabled),
+  loadAiUpscaleEnabled: () => ipcRenderer.invoke('load-ai-upscale-enabled'),
   fotoyuCheckPhotoMatch: (referenceUrl, localFilePath) => ipcRenderer.invoke('fotoyu-check-photo-match', { referenceUrl, localFilePath }),
   fotoyuMatchFilesInFolder: (folderPath, items) => ipcRenderer.invoke('fotoyu-match-files-in-folder', { folderPath, items }),
   onResendBulkProgress: (callback) => {

@@ -2424,29 +2424,34 @@ function renderResendList() {
       : '';
     return `
     <div class="resend-card" data-content-id="${item.content_id}" style="border-radius:10px; overflow:hidden; background:var(--card-bg, #1a1a22); border:1px solid var(--border, #2a2a35);">
-      <div class="resend-card-thumb" style="position:relative; aspect-ratio:1/1; cursor:pointer;">
+      <div class="resend-card-thumb" style="position:relative; aspect-ratio:1/1;">
         <img src="${item.url}" style="width:100%; height:100%; object-fit:cover; display:block;" />
         ${checkboxHtml}
         <div class="resend-card-banner" style="position:absolute; top:0; left:0; right:0; background:#a4145a; color:#fff; font-size:12px; font-weight:600; padding:6px 8px; display:flex; align-items:center; gap:4px; ${resendSelectMode ? 'padding-left:34px;' : ''}">
           <span>⚠</span><span class="resend-card-banner-text">Kirim Ulang Hi-res</span>
         </div>
       </div>
-      <div style="padding:8px 10px;">
+      <div style="padding:8px 10px; display:flex; flex-direction:column; gap:6px;">
         <div style="font-weight:600; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${item.title}</div>
-        <div class="hint-text" style="font-size:12px; margin-bottom:6px;">${formatResendDate(item.original_at)}</div>
+        <div class="hint-text" style="font-size:12px;">${formatResendDate(item.original_at)}</div>
         <button class="btn btn-outline btn-sm resend-pick-file-btn" data-content-id="${item.content_id}" style="width:100%; font-size:12px; padding:4px 6px;">
           ${pickedName ? `✓ ${pickedName}` : '📁 Pilih File'}
+        </button>
+        <button class="btn btn-primary btn-sm resend-send-now-btn" data-content-id="${item.content_id}" style="width:100%; font-size:12px; padding:4px 6px;">
+          🚀 Kirim Sekarang
         </button>
       </div>
     </div>
   `;
   }).join('');
 
-  list.querySelectorAll('.resend-card-thumb').forEach((thumb) => {
-    thumb.addEventListener('click', (e) => {
-      if (e.target.classList.contains('resend-card-select')) return; // checkbox punya handler sendiri
-      const card = thumb.closest('.resend-card');
-      resendOnePhoto(card.dataset.contentId);
+  // Klik foto sendiri TIDAK lagi memicu kirim — hanya visual. Mengirim
+  // sekarang selalu lewat tombol eksplisit "Kirim Sekarang" (atau lewat
+  // tombol "Upload" di dalam modal preview setelah "Pilih File").
+  list.querySelectorAll('.resend-send-now-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      resendOnePhoto(btn.dataset.contentId);
     });
   });
   list.querySelectorAll('.resend-pick-file-btn').forEach((btn) => {
@@ -2542,7 +2547,7 @@ function setResendRowStatus(contentId, text) {
 // at high enough native resolution needed no upscale at all).
 function resendStatusLabel(res) {
   if (!res.ok) return `✗ Gagal: ${res.error}`;
-  if (res.usedAi) return '✓ Terkirim (AI upscale)';
+  if (res.usedAi) return '✓ Terkirim (Pertajam Otomatis)';
   if (res.usedFallback) return '✓ Terkirim (fallback FotoYu)';
   return '✓ Terkirim';
 }
@@ -2587,7 +2592,7 @@ function showFallbackWarningModal(title) {
         </div>
         <div style="display:flex; gap:10px; padding:0 18px 18px;">
           <button id="fallbackPickBtn" class="btn btn-primary btn-sm" style="flex:1;">Pilih File</button>
-          <button id="fallbackProceedBtn" class="btn btn-outline btn-sm" style="flex:1; border-color:#a4145a; color:#a4145a;">Kirim Upscale by Picdrop</button>
+          <button id="fallbackProceedBtn" class="btn btn-outline btn-sm" style="flex:1; border-color:#a4145a; color:#a4145a;">Kirim dengan Pertajam Otomatis</button>
         </div>
       </div>
     `;
@@ -2656,8 +2661,9 @@ function showComparisonModal(pairs, opts = {}) {
   const imgStyle = 'max-width:100%; max-height:100%; object-fit:contain;';
 
   const rows = pairs.map((p) => {
-    const hiSrc = p.hiResSrc || `data:image/jpeg;base64,${p.hiResBase64}`;
-    const hiLabel = p.hiResSrc ? 'File yang dipilih (preview cepat)' : 'Hi-res (yang dikirim)';
+    const hiSrc = p.hiResSrc || (p.hiResBase64 ? `data:image/jpeg;base64,${p.hiResBase64}` : null);
+    const hiLabel = p.hiResSrc !== undefined ? 'File yang dipilih (preview cepat)' : 'Hi-res (yang dikirim)';
+    const hiContent = hiSrc ? `<img src="${hiSrc}" style="${imgStyle}" />` : '<span class="hint-text" style="font-size:12px;">Preview tidak tersedia</span>';
     return `
     <div style="display:flex; align-items:center; gap:16px; padding:12px 0; border-bottom:1px solid var(--border, #2a2a35);">
       <div style="flex:1; text-align:center;">
@@ -2667,7 +2673,7 @@ function showComparisonModal(pairs, opts = {}) {
       <div style="font-size:24px;">→</div>
       <div style="flex:1; text-align:center;">
         <div class="hint-text" style="margin-bottom:6px;">${hiLabel}</div>
-        <div style="${boxStyle}"><img src="${hiSrc}" style="${imgStyle}" /></div>
+        <div style="${boxStyle}">${hiContent}</div>
       </div>
     </div>
     <div style="text-align:center; font-size:12px; margin-bottom:8px;" class="hint-text">${p.title}</div>
@@ -2679,15 +2685,20 @@ function showComparisonModal(pairs, opts = {}) {
     ? `<button id="resendComparisonUploadBtn" class="btn btn-primary btn-sm">📤 Upload</button>`
     : '';
 
+  const summaryHtml = opts.summaryText
+    ? `<div class="hint-text" style="margin-bottom:12px; font-size:13px;">${opts.summaryText}</div>`
+    : '';
+
   overlay.innerHTML = `
     <div style="background:var(--card-bg, #1a1a22); border-radius:12px; padding:20px; max-width:800px; width:100%; max-height:85vh; overflow-y:auto;">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:10px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; gap:10px;">
         <div style="font-weight:700; font-size:16px;">Perbandingan sebelum &amp; sesudah</div>
         <div style="display:flex; gap:8px;">
           ${uploadBtnHtml}
           <button id="resendComparisonCloseBtn" class="btn btn-outline btn-sm">Tutup</button>
         </div>
       </div>
+      ${summaryHtml}
       ${rows}
       <div id="resendComparisonUploadStatus" class="hint-text" style="text-align:center; margin-top:8px;"></div>
     </div>
@@ -2723,6 +2734,8 @@ document.getElementById('resendRefreshBtn')?.addEventListener('click', loadResen
 //              picker and runs the match+verify+send flow.
 function updateBulkButtonMode() {
   const btn = document.getElementById('resendAllBtn');
+  const selectAllBtn = document.getElementById('resendSelectAllBtn');
+  if (selectAllBtn) selectAllBtn.style.display = resendSelectMode ? 'inline-block' : 'none';
   if (!btn) return;
   if (!resendSelectMode) {
     btn.textContent = '📤 Kirim Ulang Sekaligus';
@@ -2735,6 +2748,11 @@ function updateBulkButtonMode() {
     btn.dataset.mode = 'cancel';
   }
 }
+
+document.getElementById('resendSelectAllBtn')?.addEventListener('click', () => {
+  resendItems.forEach((it) => resendSelected.add(it.content_id));
+  renderResendList();
+});
 
 async function runBulkSend(itemsToSend, fileMap, allowLowResFallback) {
   const token = document.getElementById('apiToken')?.value || '';
@@ -2816,26 +2834,32 @@ async function bulkPickFolderAndSend() {
     return;
   }
 
-  // Selalu kasih tahu kalau ada yang ketemu lewat nama file BEDA (bukan
-  // cuma saat ada masalah lain) — ini kabar netral/positif, bukan
-  // peringatan, tapi user tetap perlu tahu file mana yang sebenarnya dipakai.
-  if (notFound.length > 0 || mismatched.length > 0 || renamedMatches.length > 0) {
-    const summary = [];
-    if (renamedMatches.length > 0) {
-      const list = renamedMatches.map((r) => `"${r.title}" ← "${r.matchedFilename}"`).join(', ');
-      summary.push(`${renamedMatches.length} ketemu dengan NAMA BEDA tapi ISI SAMA (tetap dikirim): ${list}`);
-    }
-    if (notFound.length > 0) summary.push(`${notFound.length} tidak ketemu (dilewati)`);
-    if (mismatched.length > 0) summary.push(`${mismatched.length} beda isi (ditolak)`);
-    const proceed = await showStyledConfirm(
-      `${matched.length} foto siap dikirim`,
-      `${summary.join('. ')}.\n\nLanjut kirim?`
-    );
-    if (!proceed) { if (statusEl) statusEl.style.display = 'none'; return; }
-  }
-
+  // Bangun pasangan low-res/hi-res untuk SEMUA foto yang cocok, sama
+  // seperti preview di alur satuan — biar bisa dicek dulu sebelum
+  // beneran kirim, bukan cuma teks ringkasan.
+  if (statusEl) statusEl.textContent = `Menyiapkan preview ${matched.length} foto…`;
   const itemsToSend = checkedItems.filter((it) => fileMap[it.content_id]);
-  await runBulkSend(itemsToSend, fileMap, false);
+  const pairs = [];
+  for (const item of itemsToSend) {
+    const renamed = renamedMatches.find((r) => r.content_id === item.content_id);
+    const thumb = await window.api.getThumbnailFull(fileMap[item.content_id]);
+    pairs.push({
+      title: item.title,
+      lowResUrl: item.url,
+      hiResSrc: thumb.ok ? thumb.dataUrl : null,
+      note: renamed ? `ℹ Nama file beda ("${renamed.matchedFilename}"), tapi isi fotonya sama — tetap diterima.` : null,
+    });
+  }
+  if (statusEl) statusEl.style.display = 'none';
+
+  const skipped = [];
+  if (notFound.length > 0) skipped.push(`${notFound.length} tidak ketemu`);
+  if (mismatched.length > 0) skipped.push(`${mismatched.length} beda isi (ditolak)`);
+
+  showComparisonModal(pairs, {
+    summaryText: skipped.length > 0 ? `${matched.length} foto siap dikirim. Dilewati: ${skipped.join(', ')}.` : null,
+    onUpload: () => runBulkSend(itemsToSend, fileMap, false),
+  });
 }
 
 // Short, amber-themed alert/confirm pair (same visual language as
@@ -2917,3 +2941,22 @@ async function updateRealesrganStatusLabel() {
 }
 
 updateRealesrganStatusLabel();
+
+// On/off toggle for "Pertajam Otomatis" (independent of whether the
+// binary is actually installed — this just controls whether
+// resendSoldPhoto() even tries it). Lives in Settings only (2026-08-17 —
+// an earlier version also duplicated this inline on the "Kirim Ulang"
+// page, removed per user request: this is a rarely-touched preference,
+// not something that needs to sit on the main working page).
+async function loadAiUpscaleToggle() {
+  const toggle = document.getElementById('aiUpscaleEnabledToggle');
+  if (!toggle) return;
+  const res = await window.api.loadAiUpscaleEnabled();
+  toggle.checked = res.ok ? res.enabled : true;
+}
+
+document.getElementById('aiUpscaleEnabledToggle')?.addEventListener('change', (e) => {
+  window.api.saveAiUpscaleEnabled(e.target.checked);
+});
+
+loadAiUpscaleToggle();
