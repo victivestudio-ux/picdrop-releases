@@ -534,6 +534,26 @@ async function loginToFotoyu(identifier, password) {
 ipcMain.handle('fotoyu-login', async (event, { identifier, password }) => {
   try {
     const account = await loginToFotoyu(identifier, password);
+
+    // Isi otomatis Nama Akun FotoYu + Nama Lengkap di "Database Lisensi
+    // Durasi" begitu user login FotoYu di app ini — belum tau akun FotoYu
+    // mana pas baru aktivasi lisensi, jadi ini terpisah dari hook di
+    // activate-license (best-effort, tidak menunda/menggagalkan login).
+    try {
+      if (fs.existsSync(LICENSE_FILE)) {
+        const licenseData = JSON.parse(fs.readFileSync(LICENSE_FILE, 'utf-8'));
+        const tabName = getPlanTabName(licenseData.plan);
+        if (tabName && licenseData.key) {
+          updateLicenseSheetRow({
+            tab: tabName,
+            licenseKey: licenseData.key,
+            namaAkunFotoyu: identifier,
+            namaLengkap: identifier, // FotoYu tidak punya field nama asli terpisah — dipakai sama persis, sesuai keputusan user
+          });
+        }
+      }
+    } catch (e) { /* best-effort, jangan sampai gagalin login gara-gara ini */ }
+
     return { ok: true, account };
   } catch (e) {
     return { ok: false, error: String(e.message || e) };
@@ -550,6 +570,53 @@ const SESSION_FILE = path.join(app.getPath('userData'), 'sessions.json');
 const { isValidKeyFormat, parseKey, isRevokedKey, getMachineId } = require('./license.js');
 const { readLicenseBackup, writeLicenseBackup, readTrialUsed, markTrialUsed } = require('./winRegistry.js');
 const LICENSE_FILE = path.join(app.getPath('userData'), 'license.json');
+
+// ---------------------------------------------------------------------
+// "Database Lisensi Durasi" auto-fill (added 2026-08-20) — separate from
+// the Claims log above. That Google Sheet (spreadsheet ID
+// 1etzDl5va7TvuUxSpJTPeOTN34QpP9Lhk3UlBqmsfrLw) is the seller's own
+// pre-generated code inventory, one tab per plan (e.g. "1 Bulan",
+// "Lifetime"), with columns: No | Kode Lisensi | Nama Akun FotoYu |
+// Nama Lengkap | Status | Tanggal Aktivasi. Previously all 4 of the
+// right-hand columns were filled in by hand. Now: Status + Tanggal
+// Aktivasi auto-fill at the moment of license activation; Nama Akun
+// FotoYu + Nama Lengkap auto-fill (both set to the same value, per user's
+// choice — FotoYu doesn't expose a separate "real name" field) the first
+// time the user logs into FotoYu inside the app on this device.
+//
+// LICENSE_SHEET_UPDATE_URL needs to be replaced with the Apps Script Web
+// App URL once deployed (see setup instructions given alongside this
+// code) — until then this silently no-ops (guarded below), it will never
+// block or break license activation/login either way.
+const LICENSE_SHEET_UPDATE_URL = 'https://script.google.com/macros/s/AKfycbzlp61APntXmouIZ8XGHQGKZ1czajZeAhFY95UpgzlBqlOvJR0wU3KteOVgbk7U3lZq/exec';
+
+function getPlanTabName(plan) {
+  const map = { '1': '1 Bulan', '2': '2 Bulan', '6': '6 Bulan', 'Y': '1 Tahun', 'L': 'Lifetime', 'T': 'Trial 2 Hari' };
+  return map[plan] || null;
+}
+
+// Sheet's existing convention (confirmed from real rows: "24072026",
+// "6082026") is day (NO leading zero) + month (2-digit) + year (4-digit),
+// concatenated with no separators.
+function formatTanggalAktivasi(date) {
+  const d = date.getDate();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const y = date.getFullYear();
+  return `${d}${m}${y}`;
+}
+
+// Fire-and-forget - never awaited by callers, never throws out, and
+// never blocks/breaks activation or login if the URL isn't set up yet or
+// the request fails for any reason (no internet, sheet renamed, etc).
+function updateLicenseSheetRow(payload) {
+  if (!LICENSE_SHEET_UPDATE_URL || LICENSE_SHEET_UPDATE_URL.startsWith('PASTE_')) return;
+  fetchWithRetry(LICENSE_SHEET_UPDATE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).catch((e) => { console.error('updateLicenseSheetRow failed (non-fatal):', e.message || e); });
+}
+
 // Separate, deliberately never-deleted marker file: once a trial has been
 // activated on this device, this file's existence blocks any further
 // trial activation, even if license.json is removed/reset. Kept apart
@@ -698,6 +765,19 @@ ipcMain.handle('activate-license', async (event, key) => {
     };
     fs.writeFileSync(LICENSE_FILE, JSON.stringify(data), 'utf-8');
     writeLicenseBackup(data); // best-effort backup, see winRegistry.js
+
+    // Isi otomatis Status + Tanggal Aktivasi di "Database Lisensi Durasi"
+    // (best-effort, tidak nunggu/tidak bikin gagal kalau errornya).
+    const tabName = getPlanTabName(parsed.plan);
+    if (tabName) {
+      updateLicenseSheetRow({
+        tab: tabName,
+        licenseKey: String(key).trim().toUpperCase(),
+        status: 'digunakan',
+        tanggalAktivasi: formatTanggalAktivasi(new Date()),
+      });
+    }
+
     if (parsed.plan === 'T') {
       // Mark trial as used, permanently, right away — not deferred until
       // expiry — so the loophole (re-entering the same or another trial
@@ -2562,6 +2642,45 @@ async function runCompressUploadPipeline(items, compressLimit, uploadLimit, comp
   const uploadRunners = Array.from({ length: Math.max(1, uploadLimit) }, uploadRunner);
   await Promise.all([...compressRunners, ...uploadRunners]);
 }
+
+// ---------------------------------------------------------------------
+// Jadwal upload "genap" (added 2026-08-19, personal/experimental — NOT
+// for the shared master build). Part of the "Pisah Ganjil/Genap" flow:
+// odd-numbered files upload immediately as normal, but even-numbered
+// files can be held back until a scheduled clock time (so this
+// photographer's photos also refresh to the top of FotoYu's recency-
+// sorted feed later in the day, rather than only being fresh once, early,
+// and getting buried by slower manual uploaders who finish later).
+// Persisted to disk so a scheduled wave survives the app being closed and
+// reopened before the target time arrives.
+// ---------------------------------------------------------------------
+
+const SCHEDULED_UPLOAD_FILE = path.join(app.getPath('userData'), 'scheduled-upload.json');
+
+ipcMain.handle('save-scheduled-upload', async (event, data) => {
+  try {
+    fs.writeFileSync(SCHEDULED_UPLOAD_FILE, JSON.stringify(data));
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+ipcMain.handle('load-scheduled-upload', async () => {
+  try {
+    const data = JSON.parse(fs.readFileSync(SCHEDULED_UPLOAD_FILE, 'utf8'));
+    return { ok: true, data };
+  } catch (e) {
+    return { ok: true, data: null }; // belum pernah ada jadwal - bukan error
+  }
+});
+
+ipcMain.handle('clear-scheduled-upload', async () => {
+  try {
+    fs.unlinkSync(SCHEDULED_UPLOAD_FILE);
+  } catch (e) { /* sudah tidak ada, tidak masalah */ }
+  return { ok: true };
+});
 
 ipcMain.handle('start-upload', async (event, { files, config }) => {
   uploadCancelled = false;
