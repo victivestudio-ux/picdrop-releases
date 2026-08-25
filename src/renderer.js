@@ -451,6 +451,8 @@ document.getElementById('presetNameConfirmBtn')?.addEventListener('click', () =>
     fototree: document.getElementById('fototree').value,
     tagId: selectedFototreeTagId,
     location: selectedFototreeLocation,
+    autoChunkEnabled: document.getElementById('autoChunkEnabled')?.checked ?? true,
+    autoChunkSize: document.getElementById('autoChunkSize')?.value || '15000',
   };
   if (![...presetSelect.options].some((o) => o.value === name)) {
     const opt = document.createElement('option');
@@ -484,6 +486,10 @@ presetSelect?.addEventListener('change', () => {
   document.getElementById('fototree').value = p.fototree;
   selectedFototreeTagId = p.tagId;
   selectedFototreeLocation = p.location;
+  const autoChunkEl = document.getElementById('autoChunkEnabled');
+  const autoChunkSizeEl = document.getElementById('autoChunkSize');
+  if (autoChunkEl) autoChunkEl.checked = p.autoChunkEnabled ?? true;
+  if (autoChunkSizeEl) autoChunkSizeEl.value = p.autoChunkSize || '15000';
   refreshFeeBreakdown();
 });
 
@@ -1389,25 +1395,16 @@ function log(msg) {
   logBox.prepend(line);
 }
 
-startBtn.addEventListener('click', async () => {
-  if (!currentFolder && !pickedFilesOverride) {
-    alert('Pilih source folder atau media dulu.');
-    return;
-  }
-  const files = pickedFilesOverride
-    || await window.api.listFiles(currentFolder, currentMode, document.getElementById('subfolderToggle')?.checked ?? true);
-  if (files.length === 0) {
-    alert('Tidak ada file yang cocok.');
-    return;
-  }
-
+// Menjalankan satu batch upload — inti logika yang dulu langsung ada di
+// dalam click handler, dipisah jadi fungsi sendiri biar bisa dipanggil
+// berkali-kali oleh Auto-Batch (lihat runAutoChunkedUpload di bawah) tanpa
+// duplikasi kode.
+async function runUploadBatch(files, config, sourceLabel) {
   startBtn.disabled = true;
   document.getElementById('progressStatusText').textContent = `Kompres + upload 0 / ${files.length}`;
   setProgressRing(0);
-  const sourceLabel = currentFolder || `${files.length} file terpilih manual`;
   log(`Mulai batch: ${files.length} file dari ${sourceLabel}`);
 
-  const config = collectConfig();
   const result = await window.api.startUpload(files, config);
 
   // Tombol berubah jadi "Selesai Upload" dan tetap nonaktif sampai user
@@ -1428,6 +1425,53 @@ startBtn.addEventListener('click', async () => {
 
   const avgSpeed = parseFloat(document.getElementById('psKecepatan').textContent) || 0;
   addSessionRow(sourceLabel, files.length, result.done, result.failed, result.dup, avgSpeed);
+  return result;
+}
+
+// Auto-Batch — kalau total file melebihi batas yang diatur (default
+// 15.000), pecah otomatis jadi beberapa batch berurutan; batch berikutnya
+// baru mulai SETELAH batch sebelumnya beneran selesai, tidak numpuk. Ini
+// mencegah kegagalan upload S3 (SignatureDoesNotMatch) yang terbukti
+// muncul pada upload dalam jumlah sangat besar dalam satu sesi/batch.
+async function runAutoChunkedUpload(files, config, sourceLabel, chunkSize) {
+  const chunks = [];
+  for (let i = 0; i < files.length; i += chunkSize) {
+    chunks.push(files.slice(i, i + chunkSize));
+  }
+  log(`📦 Auto-Batch aktif: ${files.length} file dipecah jadi ${chunks.length} batch (~${chunkSize} file/batch).`);
+
+  for (let i = 0; i < chunks.length; i++) {
+    const chunkLabel = `${sourceLabel} [Batch ${i + 1}/${chunks.length}]`;
+    log(`--- Mulai Batch ${i + 1} dari ${chunks.length} (${chunks[i].length} file) ---`);
+    await runUploadBatch(chunks[i], config, chunkLabel);
+    log(`--- Batch ${i + 1} dari ${chunks.length} selesai ---`);
+  }
+  log(`✓ Auto-Batch selesai — ${chunks.length} batch sudah diproses semua.`);
+}
+
+startBtn.addEventListener('click', async () => {
+  if (!currentFolder && !pickedFilesOverride) {
+    alert('Pilih source folder atau media dulu.');
+    return;
+  }
+  const files = pickedFilesOverride
+    || await window.api.listFiles(currentFolder, currentMode, document.getElementById('subfolderToggle')?.checked ?? true);
+  if (files.length === 0) {
+    alert('Tidak ada file yang cocok.');
+    return;
+  }
+
+  const config = collectConfig();
+  const sourceLabel = currentFolder || `${files.length} file terpilih manual`;
+  const autoChunkOn = document.getElementById('autoChunkEnabled')?.checked;
+  const chunkSize = Math.max(1000, parseInt(document.getElementById('autoChunkSize')?.value, 10) || 15000);
+
+  if (autoChunkOn && files.length > chunkSize) {
+    await runAutoChunkedUpload(files, config, sourceLabel, chunkSize);
+    return;
+  }
+
+  await runUploadBatch(files, config, sourceLabel);
 });
 
 pauseBtn.addEventListener('click', () => {

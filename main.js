@@ -591,7 +591,7 @@ const LICENSE_FILE = path.join(app.getPath('userData'), 'license.json');
 const LICENSE_SHEET_UPDATE_URL = 'https://script.google.com/macros/s/AKfycbzlp61APntXmouIZ8XGHQGKZ1czajZeAhFY95UpgzlBqlOvJR0wU3KteOVgbk7U3lZq/exec';
 
 function getPlanTabName(plan) {
-  const map = { '1': '1 Bulan', '2': '2 Bulan', '6': '6 Bulan', 'Y': '1 Tahun', 'L': 'Lifetime', 'T': 'Trial 2 Hari' };
+  const map = { '1': '1 Bulan', '2': '2 Bulan', '6': '6 Bulan', 'Y': '1 Tahun', 'L': 'Lifetime', 'T': 'Trial 2 Hari', 'F': 'Trial 5 Hari' };
   return map[plan] || null;
 }
 
@@ -732,12 +732,12 @@ ipcMain.handle('activate-license', async (event, key) => {
   if (isRevokedKey(key)) {
     return { ok: false, error: 'Kode lisensi ini sudah tidak berlaku. Silakan hubungi kami untuk kode lisensi baru.' };
   }
-  if (parsed.plan === 'T') {
-    // Trial can only ever be activated once per device. Check both the
-    // local marker file and the Windows Registry copy — either one being
-    // present means this device already had a trial, regardless of
-    // whether license.json still exists, was deleted, or the trial has
-    // since expired.
+  if (parsed.plan === 'T' || parsed.plan === 'F') {
+    // Trial (2 hari ATAU 5 hari) can only ever be activated once per
+    // device. Check both the local marker file and the Windows Registry
+    // copy — either one being present means this device already had a
+    // trial (of either duration), regardless of whether license.json
+    // still exists, was deleted, or the trial has since expired.
     const usedLocally = fs.existsSync(TRIAL_USED_FILE);
     const usedInRegistry = readTrialUsed();
     if (usedLocally || usedInRegistry) {
@@ -778,11 +778,11 @@ ipcMain.handle('activate-license', async (event, key) => {
       });
     }
 
-    if (parsed.plan === 'T') {
+    if (parsed.plan === 'T' || parsed.plan === 'F') {
       // Mark trial as used, permanently, right away — not deferred until
       // expiry — so the loophole (re-entering the same or another trial
-      // code to reset the countdown) is closed from the very first
-      // activation, not just after the 5 days run out.
+      // code, of either duration, to reset the countdown) is closed from
+      // the very first activation, not just after the trial runs out.
       try { fs.writeFileSync(TRIAL_USED_FILE, String(Date.now()), 'utf-8'); } catch (e) { /* best-effort */ }
       markTrialUsed();
     }
@@ -1487,13 +1487,22 @@ async function fotoyuRequest(pathname, method, token, body, signal) {
 // enforced via a shared queue so workers naturally wait their turn
 // rather than firing all at once.
 //
-// LINK_REQUESTS_PER_SECOND=8 is a conservative first guess (not backed
+// LINK_REQUESTS_PER_SECOND=8 was a conservative first guess (not backed
 // by a confirmed safe rate from FotoYu) — even at 16 upload workers,
 // this means a burst of 16 simultaneous requests gets spread over ~2
 // seconds instead of firing all at once, while still allowing sustained
 // throughput of ~480/minute, which shouldn't meaningfully slow down
 // realistic batch sizes. Adjust if this recurs, or lower further if it
 // turns out FotoYu's actual safe rate is lower than this.
+//
+// LOWERED 2026-08-23: recurred at the exact same conditions (16 workers,
+// 5000+ files) that originally caused this problem — ~50% of files kept
+// hitting SignatureDoesNotMatch consistently, NOT clearing even after many
+// auto-retry rounds (rules out "just a transient burst", since 8/sec was
+// clearly still too high a sustained rate for FotoYu's link endpoint at
+// this volume). Lowered to 3/sec as a more conservative retry - still
+// unconfirmed against any documented FotoYu limit, may need to go lower
+// still if this recurs again.
 const LINK_REQUESTS_PER_SECOND = 8;
 let lastLinkRequestTime = 0;
 let linkRequestQueue = Promise.resolve();

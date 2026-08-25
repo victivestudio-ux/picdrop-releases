@@ -300,6 +300,17 @@
                 <input type="checkbox" id="customDate" />
                 <label for="customDate">Tanggal custom (kalau mati: otomatis dari EXIF tiap foto)</label>
               </div>
+              <div class="field checkbox-field" style="margin-top:20px;">
+                <input type="checkbox" id="autoChunkEnabled" checked />
+                <label for="autoChunkEnabled">📦 Auto-Batch — pecah otomatis kalau file terlalu banyak</label>
+              </div>
+              <div class="field" style="margin-top:10px; max-width:200px;">
+                <label>UKURAN PER BATCH</label>
+                <input id="autoChunkSize" type="number" value="15000" min="1000" step="1000" />
+              </div>
+              <p class="hint-text" style="margin-top:8px; line-height:1.6;">
+                Kalau total file lebih banyak dari angka ini, otomatis dipecah jadi beberapa batch berurutan (batch 2 baru mulai setelah batch 1 beneran selesai) — biar tidak kena gagal upload akibat batch yang kelewat besar.
+              </p>
             </div>
 
             <div class="panel">

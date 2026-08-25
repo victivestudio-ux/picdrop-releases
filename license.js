@@ -2,7 +2,8 @@
 //
 // Keys look like: PICDROP-A1B2-C3D4-1-9F3E
 // The 4th segment is a plan code (how long the license lasts once
-// activated): 1 = 1 bulan, 2 = 2 bulan, 6 = 6 bulan, Y = 1 tahun.
+// activated): 1 = 1 bulan, 2 = 2 bulan, 6 = 6 bulan, Y = 1 tahun,
+// L = lifetime, T = trial 2 hari, F = trial 5 hari.
 // The last segment is a checksum (HMAC-SHA256 of everything before it,
 // truncated) computed with a secret only the developer has. This means:
 //   - Any key you (the developer) generate with generate-license.js will
@@ -29,6 +30,7 @@ const PLANS = {
   'Y': { label: '1 tahun', days: 365 },
   'L': { label: 'Lifetime (selamanya)', days: null },
   'T': { label: 'Trial 2 hari', days: 2 },
+  'F': { label: 'Trial 5 hari', days: 5 },
 };
 
 function checksum(part1, part2, plan) {
@@ -46,7 +48,7 @@ function generateKey(planCode) {
 }
 
 function parseKey(key) {
-  const m = /^PICDROP-([0-9A-F]{4})-([0-9A-F]{4})-([126YLT])-([0-9A-F]{4})$/.exec(String(key || '').trim().toUpperCase());
+  const m = /^PICDROP-([0-9A-F]{4})-([0-9A-F]{4})-([126YLTF])-([0-9A-F]{4})$/.exec(String(key || '').trim().toUpperCase());
   if (!m) return null;
   const [, part1, part2, plan, cs] = m;
   if (checksum(part1, part2, plan) !== cs) return null;
