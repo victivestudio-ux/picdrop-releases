@@ -53,7 +53,7 @@ jobs:
         run: |
           npm install --cpu=x64 --os=darwin sharp
           npm install --cpu=arm64 --os=darwin sharp
-      - name: Build dan publish ke GitHub Releases (universal: arm64 + x64 digabung jadi 1 file)
+      - name: "Build dan publish ke GitHub Releases (universal - arm64 + x64 digabung jadi 1 file)"
         # Sejak v0.1.84: package.json "mac.target" diubah dari 2 arch terpisah
         # (["x64","arm64"]) menjadi ["universal"] — electron-builder sekarang
         # membangun app arm64 dan x64 secara internal lalu MENGGABUNGKAN
