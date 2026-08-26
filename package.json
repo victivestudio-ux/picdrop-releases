@@ -38,7 +38,14 @@
     },
     "win": {
       "target": "nsis",
-      "icon": "build/icon.ico"
+      "icon": "build/icon.ico",
+      "extraResources": [
+        {
+          "from": "resources/realesrgan",
+          "to": "realesrgan",
+          "filter": ["**/*"]
+        }
+      ]
     },
     "mac": {
       "target": [
@@ -47,17 +54,9 @@
       ],
       "icon": "build/icon.icns",
       "category": "public.app-category.photography",
-      "identity": null,
-      "x64ArchFiles": "Contents/Resources/realesrgan/mac/realesrgan-ncnn-vulkan"
+      "identity": null
     },
     "afterPack": "./scripts/removeMacPermissions.js",
-    "extraResources": [
-      {
-        "from": "resources/realesrgan",
-        "to": "realesrgan",
-        "filter": ["**/*"]
-      }
-    ],
     "dmg": {
       "title": "Picdrop Upload Assistant"
     },
