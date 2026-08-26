@@ -47,7 +47,8 @@
       ],
       "icon": "build/icon.icns",
       "category": "public.app-category.photography",
-      "identity": null
+      "identity": null,
+      "x64ArchFiles": "Contents/Resources/realesrgan/mac/realesrgan-ncnn-vulkan"
     },
     "afterPack": "./scripts/removeMacPermissions.js",
     "extraResources": [
