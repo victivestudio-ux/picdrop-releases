@@ -16,7 +16,7 @@ on:
   workflow_dispatch: {}
 jobs:
   build-mac:
-    # DIKUNCI ke macos-15 (bukan macos-latest, bukan macos-13 — macos-13
+    # DIKUNCI ke macos-15 (bukan macos-latest, bukan macos-13 - macos-13
     # sudah dipensiunkan total oleh GitHub sejak Desember 2025, dan
     # macos-14 sedang dalam proses dipensiunkan mulai Juli 2026 sampai
     # unsupported total November 2026, jadi keduanya dihindari).
@@ -53,13 +53,13 @@ jobs:
         run: |
           npm install --cpu=x64 --os=darwin sharp
           npm install --cpu=arm64 --os=darwin sharp
-      - name: "Build dan publish ke GitHub Releases (universal - arm64 + x64 digabung jadi 1 file)"
+      - name: Build dan publish ke GitHub Releases - universal arm64 + x64 jadi 1 file
         # Sejak v0.1.84: package.json "mac.target" diubah dari 2 arch terpisah
-        # (["x64","arm64"]) menjadi ["universal"] — electron-builder sekarang
+        # (["x64","arm64"]) menjadi ["universal"] - electron-builder sekarang
         # membangun app arm64 dan x64 secara internal lalu MENGGABUNGKAN
         # keduanya jadi satu .dmg/.zip universal (via lipo), bukan lagi 2 file
         # terpisah. Langkah instalasi sharp di atas (kedua arsitektur) tetap
-        # WAJIB ada apa adanya — proses merge ini butuh kedua binary native
+        # WAJIB ada apa adanya - proses merge ini butuh kedua binary native
         # tersedia sekaligus di node_modules saat packaging berjalan.
         run: npx electron-builder --mac --publish always
         env:
