@@ -28,16 +28,6 @@ contextBridge.exposeInMainWorld('api', {
   fotoyuCreationsCounts: (date, token) => ipcRenderer.invoke('fotoyu-creations-counts', { date, token }),
   fotoyuCreationsList: (date, page, token, filter) => ipcRenderer.invoke('fotoyu-creations-list', { date, page, token, filter }),
   fotoyuCreationDetails: (contentId, token) => ipcRenderer.invoke('fotoyu-creation-details', { contentId, token }),
-  fotoyuResendPhoto: (token, item, opts) => ipcRenderer.invoke('fotoyu-resend-photo', { token, item, localFilePath: opts?.localFilePath, localSearchDir: opts?.localSearchDir, allowLowResFallback: opts?.allowLowResFallback }),
-  fotoyuResendPhotosBulk: (token, items, opts) => ipcRenderer.invoke('fotoyu-resend-photos-bulk', { token, items, fileMap: opts?.fileMap, allowLowResFallback: opts?.allowLowResFallback }),
-  checkRealesrganAvailable: () => ipcRenderer.invoke('check-realesrgan-available'),
-  saveAiUpscaleEnabled: (enabled) => ipcRenderer.invoke('save-ai-upscale-enabled', enabled),
-  loadAiUpscaleEnabled: () => ipcRenderer.invoke('load-ai-upscale-enabled'),
-  fotoyuCheckPhotoMatch: (referenceUrl, localFilePath) => ipcRenderer.invoke('fotoyu-check-photo-match', { referenceUrl, localFilePath }),
-  fotoyuMatchFilesInFolder: (folderPath, items) => ipcRenderer.invoke('fotoyu-match-files-in-folder', { folderPath, items }),
-  onResendBulkProgress: (callback) => {
-    ipcRenderer.on('resend-bulk-progress', (event, data) => callback(data));
-  },
   fotoyuTopEventsBySales: (token) => ipcRenderer.invoke('fotoyu-top-events-by-sales', { token }),
   onTopEventsProgress: (callback) => {
     ipcRenderer.on('top-events-progress', (event, data) => callback(data));
@@ -87,4 +77,42 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('update-downloaded', (event, data) => callback(data));
   },
   sendUpdateChoice: (choice) => ipcRenderer.send('update-user-choice', choice),
+
+  // --- Kirim Ulang / resend (added: these were missing entirely, which is
+  // why "Kirim Sekarang" got permanently stuck on "Mengirim..." -- renderer.js
+  // called window.api.fotoyuResendPhoto() etc, which didn't exist, throwing
+  // "not a function" right after the status was set to "Mengirim...", with
+  // nothing ever running afterward to change it back. ---
+  fotoyuResendPhoto: (token, item, opts) => ipcRenderer.invoke('fotoyu-resend-photo', {
+    token, item, localFilePath: opts?.localFilePath, localSearchDir: opts?.localSearchDir, allowLowResFallback: opts?.allowLowResFallback,
+  }),
+  fotoyuResendPhotosBulk: (token, items, opts) => ipcRenderer.invoke('fotoyu-resend-photos-bulk', {
+    token, items, fileMap: opts?.fileMap, allowLowResFallback: opts?.allowLowResFallback,
+  }),
+  fotoyuCheckPhotoMatch: (referenceUrl, localFilePath) => ipcRenderer.invoke('fotoyu-check-photo-match', { referenceUrl, localFilePath }),
+  fotoyuMatchFilesInFolder: (folderPath, items) => ipcRenderer.invoke('fotoyu-match-files-in-folder', { folderPath, items }),
+  onResendBulkProgress: (callback) => {
+    ipcRenderer.on('resend-bulk-progress', (event, data) => callback(data));
+  },
+
+  // --- Pertajam Otomatis (AI upscale) settings -- also missing entirely ---
+  checkRealesrganAvailable: () => ipcRenderer.invoke('check-realesrgan-available'),
+  loadAiUpscaleEnabled: () => ipcRenderer.invoke('load-ai-upscale-enabled'),
+  saveAiUpscaleEnabled: (enabled) => ipcRenderer.invoke('save-ai-upscale-enabled', enabled),
+
+  // --- Jadwal Genap / scheduled upload -- also missing entirely ---
+  saveScheduledUpload: (data) => ipcRenderer.invoke('save-scheduled-upload', data),
+  loadScheduledUpload: () => ipcRenderer.invoke('load-scheduled-upload'),
+  clearScheduledUpload: () => ipcRenderer.invoke('clear-scheduled-upload'),
+
+  // --- Launch at startup -- NOTE: renderer.js calls these, but main.js has
+  // NO matching ipcMain.handle('get-launch-at-startup'/'set-launch-at-startup')
+  // in this build. Adding the bridge here alone is not enough to make the
+  // Settings toggle actually work -- main.js needs those handlers added too
+  // (see the personal build's app.setLoginItemSettings implementation for
+  // reference). Left in so the renderer call doesn't throw "not a
+  // function", but it will still fail with a "no handler registered"
+  // error until main.js is updated separately.
+  getLaunchAtStartup: () => ipcRenderer.invoke('get-launch-at-startup'),
+  setLaunchAtStartup: (enabled) => ipcRenderer.invoke('set-launch-at-startup', enabled),
 });

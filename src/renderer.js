@@ -1433,20 +1433,53 @@ async function runUploadBatch(files, config, sourceLabel) {
 // baru mulai SETELAH batch sebelumnya beneran selesai, tidak numpuk. Ini
 // mencegah kegagalan upload S3 (SignatureDoesNotMatch) yang terbukti
 // muncul pada upload dalam jumlah sangat besar dalam satu sesi/batch.
+//
+// Jumlah batch dihitung dari chunkSize (misal 20.000 file dengan batas
+// 15.000 -> butuh minimal 2 batch), TAPI ukuran tiap batch dibagi RATA,
+// bukan batch pertama dipenuhkan ke chunkSize lalu sisanya nyangkut di
+// batch terakhir. Contoh: 20.000 file -> 10.000 + 10.000 (bukan 15.000 +
+// 5.000). 23.000 file -> 11.500 + 11.500. Kalau tidak habis rata, sisanya
+// disebar +1 ke batch-batch pertama (mis. 40.001 file / 3 batch -> 13.334
+// + 13.334 + 13.333), supaya selisih antar batch maksimal cuma 1 file.
 async function runAutoChunkedUpload(files, config, sourceLabel, chunkSize) {
+  const total = files.length;
+  const numBatches = Math.max(1, Math.ceil(total / chunkSize));
+  const baseSize = Math.floor(total / numBatches);
+  const remainder = total % numBatches;
+
   const chunks = [];
-  for (let i = 0; i < files.length; i += chunkSize) {
-    chunks.push(files.slice(i, i + chunkSize));
+  let idx = 0;
+  for (let b = 0; b < numBatches; b++) {
+    const size = baseSize + (b < remainder ? 1 : 0);
+    chunks.push(files.slice(idx, idx + size));
+    idx += size;
   }
-  log(`📦 Auto-Batch aktif: ${files.length} file dipecah jadi ${chunks.length} batch (~${chunkSize} file/batch).`);
+
+  const sizeLabel = remainder > 0 ? `~${baseSize}-${baseSize + 1}` : `${baseSize}`;
+  log(`📦 Auto-Batch aktif: ${total} file dibagi rata jadi ${chunks.length} batch (${sizeLabel} file/batch).`);
+
+  // Jumlah sukses/gagal/duplikat digabung dari semua batch, supaya di
+  // akhir ada SATU baris ringkasan TOTAL yang mewakili keseluruhan upload
+  // -- bukan cuma baris per-batch yang masing-masing cuma sebagian.
+  let totalDone = 0;
+  let totalFailed = 0;
+  let totalDup = 0;
 
   for (let i = 0; i < chunks.length; i++) {
     const chunkLabel = `${sourceLabel} [Batch ${i + 1}/${chunks.length}]`;
     log(`--- Mulai Batch ${i + 1} dari ${chunks.length} (${chunks[i].length} file) ---`);
-    await runUploadBatch(chunks[i], config, chunkLabel);
+    const result = await runUploadBatch(chunks[i], config, chunkLabel);
+    totalDone += result.done || 0;
+    totalFailed += result.failed || 0;
+    totalDup += result.dup || 0;
     log(`--- Batch ${i + 1} dari ${chunks.length} selesai ---`);
   }
+
   log(`✓ Auto-Batch selesai — ${chunks.length} batch sudah diproses semua.`);
+  log(`📊 Total keseluruhan: ${total} file — ${totalDone} sukses, ${totalFailed} gagal, ${totalDup} duplikat`);
+
+  const avgSpeed = parseFloat(document.getElementById('psKecepatan').textContent) || 0;
+  addSessionRow(`${sourceLabel} — TOTAL (${chunks.length} batch)`, total, totalDone, totalFailed, totalDup, avgSpeed);
 }
 
 startBtn.addEventListener('click', async () => {
