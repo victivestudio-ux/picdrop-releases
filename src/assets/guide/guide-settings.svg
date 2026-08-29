@@ -1,0 +1,28 @@
+<svg viewBox="0 0 680 180" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ilustrasi pengaturan mode performa upload">
+  <rect x="0" y="0" width="680" height="180" fill="#f4f6f9" rx="12"/>
+  <g>
+    <rect x="60" y="55" width="150" height="75" rx="8" fill="#ffffff" stroke="#e3e7ee"/>
+    <text x="135" y="80" text-anchor="middle" font-family="Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">Hemat</text>
+    <rect x="80" y="95" width="110" height="6" rx="3" fill="#e3e7ee"/>
+    <rect x="80" y="95" width="30" height="6" rx="3" fill="#f59e0b"/>
+    <text x="135" y="118" text-anchor="middle" font-family="Arial, sans-serif" font-size="9" fill="#9ca3af">2 compress · 4 upload</text>
+
+    <rect x="225" y="55" width="150" height="75" rx="8" fill="#ffffff" stroke="#e3e7ee"/>
+    <text x="300" y="80" text-anchor="middle" font-family="Arial, sans-serif" font-size="12" font-weight="bold" fill="#1f2937">Seimbang</text>
+    <rect x="245" y="95" width="110" height="6" rx="3" fill="#e3e7ee"/>
+    <rect x="245" y="95" width="60" height="6" rx="3" fill="#f59e0b"/>
+    <text x="300" y="118" text-anchor="middle" font-family="Arial, sans-serif" font-size="9" fill="#9ca3af">4 compress · 8 upload</text>
+
+    <rect x="390" y="50" width="160" height="85" rx="8" fill="#d1fae5" stroke="#10b981" stroke-width="2"/>
+    <text x="470" y="72" text-anchor="middle" font-family="Arial, sans-serif" font-size="12" font-weight="bold" fill="#065f46">Ngebut ★</text>
+    <rect x="410" y="88" width="110" height="6" rx="3" fill="#a7f3d0"/>
+    <rect x="410" y="88" width="105" height="6" rx="3" fill="#10b981"/>
+    <text x="470" y="112" text-anchor="middle" font-family="Arial, sans-serif" font-size="9" fill="#065f46">8 compress · 16 upload</text>
+    <text x="470" y="126" text-anchor="middle" font-family="Arial, sans-serif" font-size="8" fill="#059669">REKOMENDASI</text>
+  </g>
+  <g transform="translate(600,90)">
+    <circle r="26" fill="none" stroke="#e3e7ee" stroke-width="7"/>
+    <path d="M0 -26 A26 26 0 0 1 22 -14" fill="none" stroke="#10b981" stroke-width="7" stroke-linecap="round"/>
+    <circle r="9" fill="#ffffff" stroke="#9ca3af" stroke-width="1.5"/>
+  </g>
+</svg>

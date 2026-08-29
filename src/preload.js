@@ -1,0 +1,127 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('api', {
+  pickFolder: () => ipcRenderer.invoke('pick-folder'),
+  pickFiles: (mode) => ipcRenderer.invoke('pick-files', { mode }),
+  scanFolder: (folderPath, mode, recursive) => ipcRenderer.invoke('scan-folder', { folderPath, mode, recursive }),
+  listFiles: (folderPath, mode, recursive) => ipcRenderer.invoke('list-files', { folderPath, mode, recursive }),
+  getExifDate: (filePath) => ipcRenderer.invoke('get-exif-date', filePath),
+  getThumbnail: (filePath) => ipcRenderer.invoke('get-thumbnail', filePath),
+  getThumbnailFull: (filePath) => ipcRenderer.invoke('get-thumbnail-full', filePath),
+  systemStats: () => ipcRenderer.invoke('system-stats'),
+  startUpload: (files, config) => ipcRenderer.invoke('start-upload', { files, config }),
+  uploadControl: (action) => ipcRenderer.invoke('upload-control', action),
+  startWatchFolder: (folderPath, mode, recursive) => ipcRenderer.invoke('start-watch-folder', { folderPath, mode, recursive }),
+  stopWatchFolder: () => ipcRenderer.invoke('stop-watch-folder'),
+  onWatchNewFile: (callback) => {
+    ipcRenderer.on('watch-new-file', (event, data) => callback(data));
+  },
+  fotoyuLogin: (identifier, password) => ipcRenderer.invoke('fotoyu-login', { identifier, password }),
+  fotoyuSearchFototree: (query, token) => ipcRenderer.invoke('fotoyu-search-fototree', { query, token }),
+  fotoyuTreeDetail: (treeId, token) => ipcRenderer.invoke('fotoyu-tree-detail', { treeId, token }),
+  fotoyuGetFee: (price, tagId, token) => ipcRenderer.invoke('fotoyu-get-fee', { price, tagId, token }),
+  fotoyuCheckNewSales: (token, lastKnownContentId) => ipcRenderer.invoke('fotoyu-check-new-sales', { token, lastKnownContentId }),
+  fotoyuGetBalance: (token) => ipcRenderer.invoke('fotoyu-get-balance', { token }),
+  fotoyuGetAccountInfo: (token) => ipcRenderer.invoke('fotoyu-get-account-info', { token }),
+  fotoyuGetSocialCounts: (token, memberId) => ipcRenderer.invoke('fotoyu-get-social-counts', { token, memberId }),
+  fotoyuGetTransactionHistory: (token, page, limit) => ipcRenderer.invoke('fotoyu-get-transaction-history', { token, page, limit }),
+  fotoyuCreationsCounts: (date, token) => ipcRenderer.invoke('fotoyu-creations-counts', { date, token }),
+  fotoyuCreationsList: (date, page, token, filter) => ipcRenderer.invoke('fotoyu-creations-list', { date, page, token, filter }),
+  fotoyuCreationDetails: (contentId, token) => ipcRenderer.invoke('fotoyu-creation-details', { contentId, token }),
+  fotoyuTopEventsBySales: (token) => ipcRenderer.invoke('fotoyu-top-events-by-sales', { token }),
+  onTopEventsProgress: (callback) => {
+    ipcRenderer.on('top-events-progress', (event, data) => callback(data));
+  },
+  fotoyuTreeScanSellers: (treeId, token, expectedTotal) => ipcRenderer.invoke('fotoyu-tree-scan-sellers', { treeId, token, expectedTotal }),
+  fotoyuTreeScanCancel: () => ipcRenderer.invoke('fotoyu-tree-scan-cancel'),
+  saveTreeScan: (treeId, item, sellers, total) => ipcRenderer.invoke('save-tree-scan', { treeId, item, sellers, total }),
+  loadTreeScan: (treeId) => ipcRenderer.invoke('load-tree-scan', treeId),
+  listTreeScans: () => ipcRenderer.invoke('list-tree-scans'),
+  removeTreeScan: (treeId) => ipcRenderer.invoke('remove-tree-scan', treeId),
+  onTreeScanProgress: (callback) => {
+    ipcRenderer.on('tree-scan-progress', (event, data) => callback(data));
+  },
+  saveSession: (account) => ipcRenderer.invoke('save-session', account),
+  loadSessions: () => ipcRenderer.invoke('load-sessions'),
+  setActiveSession: (username) => ipcRenderer.invoke('set-active-session', username),
+  removeSession: (username) => ipcRenderer.invoke('remove-session', username),
+  getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+  checkLicense: () => ipcRenderer.invoke('check-license'),
+  activateLicense: (key) => ipcRenderer.invoke('activate-license', key),
+  savePresets: (presets) => ipcRenderer.invoke('save-presets', presets),
+  loadPresets: () => ipcRenderer.invoke('load-presets'),
+  saveDashboardStats: (stats) => ipcRenderer.invoke('save-dashboard-stats', stats),
+  loadDashboardStats: () => ipcRenderer.invoke('load-dashboard-stats'),
+  onUploadProgress: (callback) => {
+    ipcRenderer.on('upload-progress', (event, data) => callback(data));
+  },
+  onCompressProgress: (callback) => {
+    ipcRenderer.on('compress-progress', (event, data) => callback(data));
+  },
+  onUploadError: (callback) => {
+    ipcRenderer.on('upload-error', (event, data) => callback(data));
+  },
+  onFileStatus: (callback) => {
+    ipcRenderer.on('file-status', (event, data) => callback(data));
+  },
+  onRetryRound: (callback) => {
+    ipcRenderer.on('retry-round', (event, data) => callback(data));
+  },
+  onRetryExhausted: (callback) => {
+    ipcRenderer.on('retry-exhausted', (event, data) => callback(data));
+  },
+  onDebugLog: (callback) => {
+    ipcRenderer.on('debug-log', (event, data) => callback(data));
+  },
+  onUpdateDownloaded: (callback) => {
+    ipcRenderer.on('update-downloaded', (event, data) => callback(data));
+  },
+  sendUpdateChoice: (choice) => ipcRenderer.send('update-user-choice', choice),
+
+  // --- Kirim Ulang / resend (added: these were missing entirely, which is
+  // why "Kirim Sekarang" got permanently stuck on "Mengirim..." -- renderer.js
+  // called window.api.fotoyuResendPhoto() etc, which didn't exist, throwing
+  // "not a function" right after the status was set to "Mengirim...", with
+  // nothing ever running afterward to change it back. ---
+  fotoyuResendPhoto: (token, item, opts) => ipcRenderer.invoke('fotoyu-resend-photo', {
+    token, item, localFilePath: opts?.localFilePath, localSearchDir: opts?.localSearchDir, allowLowResFallback: opts?.allowLowResFallback,
+  }),
+  fotoyuResendPhotosBulk: (token, items, opts) => ipcRenderer.invoke('fotoyu-resend-photos-bulk', {
+    token, items, fileMap: opts?.fileMap, allowLowResFallback: opts?.allowLowResFallback,
+  }),
+  fotoyuCheckPhotoMatch: (referenceUrl, localFilePath) => ipcRenderer.invoke('fotoyu-check-photo-match', { referenceUrl, localFilePath }),
+  fotoyuMatchFilesInFolder: (folderPath, items) => ipcRenderer.invoke('fotoyu-match-files-in-folder', { folderPath, items }),
+  onResendBulkProgress: (callback) => {
+    ipcRenderer.on('resend-bulk-progress', (event, data) => callback(data));
+  },
+
+  // --- Pertajam Otomatis (AI upscale) settings -- also missing entirely ---
+  checkRealesrganAvailable: () => ipcRenderer.invoke('check-realesrgan-available'),
+  loadAiUpscaleEnabled: () => ipcRenderer.invoke('load-ai-upscale-enabled'),
+  saveAiUpscaleEnabled: (enabled) => ipcRenderer.invoke('save-ai-upscale-enabled', enabled),
+
+  // --- Launch at startup -- NOTE: renderer.js calls these, but main.js has
+  // NO matching ipcMain.handle('get-launch-at-startup'/'set-launch-at-startup')
+  // in this build. Adding the bridge here alone is not enough to make the
+  // Settings toggle actually work -- main.js needs those handlers added too
+  // (see the personal build's app.setLoginItemSettings implementation for
+  // reference). Left in so the renderer call doesn't throw "not a
+  // function", but it will still fail with a "no handler registered"
+  // error until main.js is updated separately.
+  getLaunchAtStartup: () => ipcRenderer.invoke('get-launch-at-startup'),
+  setLaunchAtStartup: (enabled) => ipcRenderer.invoke('set-launch-at-startup', enabled),
+
+  // --- Multi-Akun: satuan vs paket ---
+  fotoyuTransactionDetails: (paymentInvoice, token) => ipcRenderer.invoke('fotoyu-transaction-details', { paymentInvoice, token }),
+  saveMultiAccountScan: (username, eventGroups, eventLatestDate) => ipcRenderer.invoke('save-multi-account-scan', { username, eventGroups, eventLatestDate }),
+  loadMultiAccountScan: (username) => ipcRenderer.invoke('load-multi-account-scan', username),
+  logResendDebug: (label, data) => ipcRenderer.invoke('log-resend-debug', { label, data }),
+
+  // --- Jadwal Genap / scheduled upload (personal build only) ---
+  saveScheduledUpload: (data) => ipcRenderer.invoke('save-scheduled-upload', data),
+  loadScheduledUpload: () => ipcRenderer.invoke('load-scheduled-upload'),
+  clearScheduledUpload: () => ipcRenderer.invoke('clear-scheduled-upload'),
+  openNewWindow: () => ipcRenderer.invoke('open-new-window'),
+  saveAutoResendSettings: (settings) => ipcRenderer.invoke('save-auto-resend-settings', settings),
+  loadAutoResendSettings: () => ipcRenderer.invoke('load-auto-resend-settings'),
+});

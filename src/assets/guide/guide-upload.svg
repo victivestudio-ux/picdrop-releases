@@ -1,0 +1,28 @@
+<svg viewBox="0 0 680 180" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ilustrasi alur upload foto ke FotoYu">
+  <rect x="0" y="0" width="680" height="180" fill="#f4f6f9" rx="12"/>
+  <g>
+    <rect x="60" y="70" width="130" height="90" rx="8" fill="#ffffff" stroke="#e3e7ee" stroke-width="1"/>
+    <path d="M60 90 L60 78 Q60 70 68 70 L110 70 L122 82 L182 82 Q190 82 190 90 L190 90" fill="#fde9c8" stroke="#f59e0b" stroke-width="1.5"/>
+    <rect x="75" y="98" width="90" height="10" rx="2" fill="#e3e7ee"/>
+    <rect x="75" y="115" width="70" height="10" rx="2" fill="#e3e7ee"/>
+    <rect x="75" y="132" width="55" height="10" rx="2" fill="#e3e7ee"/>
+    <text x="125" y="55" text-anchor="middle" font-family="Arial, sans-serif" font-size="13" fill="#6b7280">Folder foto kamu</text>
+  </g>
+  <g>
+    <path d="M260 110 L340 110" stroke="#10b981" stroke-width="3" fill="none" marker-end="url(#arrowUp)"/>
+    <path d="M290 90 L300 75 L310 90" stroke="#10b981" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M300 75 L300 115" stroke="#10b981" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <text x="300" y="140" text-anchor="middle" font-family="Arial, sans-serif" font-size="12" fill="#10b981" font-weight="bold">Compress + Upload</text>
+  </g>
+  <g>
+    <ellipse cx="480" cy="95" rx="70" ry="30" fill="#d1fae5"/>
+    <ellipse cx="440" cy="105" rx="45" ry="22" fill="#d1fae5"/>
+    <ellipse cx="520" cy="105" rx="45" ry="22" fill="#d1fae5"/>
+    <rect x="400" y="95" width="160" height="35" rx="17" fill="#d1fae5"/>
+    <text x="480" y="112" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#065f46" font-weight="bold">FotoYu</text>
+    <circle cx="620" cy="90" r="4" fill="#10b981"/>
+    <circle cx="635" cy="105" r="3" fill="#10b981"/>
+    <circle cx="615" cy="115" r="3" fill="#10b981"/>
+    <text x="480" y="150" text-anchor="middle" font-family="Arial, sans-serif" font-size="13" fill="#6b7280">Tersimpan aman di server</text>
+  </g>
+</svg>

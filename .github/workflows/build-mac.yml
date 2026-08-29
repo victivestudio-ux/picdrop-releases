@@ -1,0 +1,37 @@
+name: Build macOS (Personal, build-only)
+
+# Workflow ini SENGAJA cuma build, TIDAK publish/upload ke GitHub Releases
+# mana pun -- hasil build (.dmg) cuma disimpan sebagai "Artifact" di
+# halaman run ini, didownload manual. Aman dipakai berkali-kali tanpa
+# risiko nyasar publish ke repo customer, karena repo ini (picdrop-
+# personal-build) terpisah TOTAL dari picdrop-releases.
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  build-mac:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout kode
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build (TANPA publish)
+        run: npx electron-builder --mac --publish never
+
+      - name: Upload hasil build sebagai artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: picdrop-personal-mac-build
+          path: |
+            dist/*.dmg
+            dist/*.zip
+          retention-days: 14

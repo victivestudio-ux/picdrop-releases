@@ -1,0 +1,33 @@
+<svg viewBox="0 0 680 180" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ilustrasi dashboard ringkasan statistik">
+  <rect x="0" y="0" width="680" height="180" fill="#f4f6f9" rx="12"/>
+  <g>
+    <rect x="50" y="40" width="140" height="60" rx="8" fill="#ffffff" stroke="#e3e7ee"/>
+    <circle cx="72" cy="60" r="10" fill="#d1fae5"/>
+    <path d="M68 60 L71 63 L77 56" stroke="#10b981" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="92" y="58" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#1f2937">1.240</text>
+    <text x="92" y="74" font-family="Arial, sans-serif" font-size="10" fill="#6b7280">Total upload</text>
+
+    <rect x="210" y="40" width="140" height="60" rx="8" fill="#ffffff" stroke="#e3e7ee"/>
+    <circle cx="232" cy="60" r="10" fill="#fde9c8"/>
+    <text x="232" y="65" text-anchor="middle" font-family="Arial, sans-serif" font-size="12" fill="#f59e0b" font-weight="bold">⧉</text>
+    <text x="252" y="58" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#1f2937">18</text>
+    <text x="252" y="74" font-family="Arial, sans-serif" font-size="10" fill="#6b7280">Duplikat dilewati</text>
+  </g>
+  <g>
+    <rect x="380" y="30" width="250" height="120" rx="8" fill="#ffffff" stroke="#e3e7ee"/>
+    <text x="395" y="48" font-family="Arial, sans-serif" font-size="11" fill="#6b7280">Upload 30 hari terakhir</text>
+    <rect x="400" y="100" width="16" height="35" rx="2" fill="#10b981" opacity="0.5"/>
+    <rect x="425" y="85" width="16" height="50" rx="2" fill="#10b981" opacity="0.6"/>
+    <rect x="450" y="70" width="16" height="65" rx="2" fill="#10b981" opacity="0.7"/>
+    <rect x="475" y="90" width="16" height="45" rx="2" fill="#10b981" opacity="0.6"/>
+    <rect x="500" y="60" width="16" height="75" rx="2" fill="#10b981" opacity="0.85"/>
+    <rect x="525" y="75" width="16" height="60" rx="2" fill="#10b981" opacity="0.7"/>
+    <rect x="550" y="50" width="16" height="85" rx="2" fill="#10b981"/>
+    <rect x="575" y="65" width="16" height="70" rx="2" fill="#10b981" opacity="0.8"/>
+    <rect x="600" y="95" width="16" height="40" rx="2" fill="#10b981" opacity="0.55"/>
+  </g>
+  <g>
+    <rect x="50" y="120" width="140" height="40" rx="8" fill="#ffffff" stroke="#e3e7ee"/>
+    <text x="65" y="144" font-family="Arial, sans-serif" font-size="11" fill="#6b7280">Event terpopuler &amp; kecepatan rata-rata</text>
+  </g>
+</svg>
