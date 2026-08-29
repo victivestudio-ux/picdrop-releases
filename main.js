@@ -197,6 +197,13 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  // Wajib untuk notifikasi desktop Windows tampil dengan nama+ikon
+  // "Picdrop Upload Assistant" yang benar (bukan generik "Electron").
+  // Dipanggil sekali di sini (bukan lebih awal) karena app.whenReady()
+  // adalah titik paling aman -- sebelum ini app.getName()/paths belum
+  // tentu siap di semua platform.
+  app.setAppUserModelId('com.picdrop.uploadassistant');
+  resetAutoResendEnabledOnStartup(); // toggle "Foto Terjual Otomatis" selalu mati lagi tiap app baru dibuka
   createWindow();
   setupAutoUpdater();
   app.on('activate', () => {
@@ -638,6 +645,19 @@ function logVideoDebug(label, data) {
   } catch (e) { /* best-effort - never let logging itself break the upload */ }
 }
 
+// Debug sementara buat lacak kenapa "sapu backlog Kirim Ulang otomatis"
+// tidak jalan -- DevTools tidak bisa dibuka di build ini, jadi log ditulis
+// ke file teks biasa yang bisa dibuka Notepad. Tulis dari renderer.js di
+// setiap titik penting, bukan console.log (tidak kelihatan tanpa DevTools).
+const RESEND_DEBUG_LOG_FILE = path.join(app.getPath('userData'), 'resend-debug-log.txt');
+ipcMain.handle('log-resend-debug', async (event, { label, data }) => {
+  try {
+    const line = `\n[${new Date().toISOString()}] ${label}\n${JSON.stringify(data, null, 2)}\n`;
+    fs.appendFileSync(RESEND_DEBUG_LOG_FILE, line, 'utf-8');
+  } catch (e) { /* best-effort */ }
+  return { ok: true };
+});
+
 function readLicenseFile() {
   try {
     if (fs.existsSync(LICENSE_FILE)) {
@@ -989,7 +1009,18 @@ ipcMain.handle('fotoyu-creations-counts', async (event, { date, token }) => {
 ipcMain.handle('fotoyu-creations-list', async (event, { date, page, token, filter }) => {
   try {
     const filterParam = filter || 'available';
-    const url = `${FOTOYU_API_BASE}/gs/v5/creations?page=${page}&limit=20&filter=${filterParam}&sort_by=created_at&sort_dir=desc&date=${encodeURIComponent(date)}`;
+    // date kosong/null = tanpa filter tanggal sama sekali (bukan kirim
+    // &date= kosong) -- server mengembalikan hasil lintas-waktu untuk
+    // filter itu. Pola ini sudah terbukti jalan di
+    // fotoyu-top-events-by-sales (samplePages), dipakai lagi di sini
+    // untuk breakdown "Terjual" halaman Multi-Akun.
+    const dateParam = date ? `&date=${encodeURIComponent(date)}` : '';
+    // Untuk filter=sold, urutkan berdasarkan WAKTU LAKU (purchased_at),
+    // bukan waktu upload (created_at) -- sebelumnya semua filter dipaksa
+    // pakai created_at, yang salah khusus untuk "sold" dan bisa bikin
+    // urutan/breakdown foto terjual beda dari yang ditampilkan web FotoYu.
+    const sortBy = filterParam === 'sold' ? 'purchased_at' : 'created_at';
+    const url = `${FOTOYU_API_BASE}/gs/v5/creations?page=${page}&limit=20&filter=${filterParam}&sort_by=${sortBy}&sort_dir=desc${dateParam}`;
     const res = await fetchWithRetry(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
     const json = await res.json();
     if (!res.ok) return { ok: false, error: json.message || `Error ${res.status}` };
@@ -1159,6 +1190,72 @@ ipcMain.handle('fotoyu-get-transaction-history', async (event, { token, page = 1
   } catch (e) {
     return { ok: false, error: String(e.message || e) };
   }
+});
+
+// Beda "satuan" (1 foto spesifik) vs "paket" (buka akses ke satu
+// Event/FotoTree sekaligus, tidak terikat foto tertentu) -- HANYA bisa
+// diketahui lewat endpoint detail transaksi ini, bukan dari data foto.
+// invoice_transactions[].content berisi item = satuan; .package berisi
+// item = paket (lihat tree_name di situ kalau perlu nama Event-nya).
+ipcMain.handle('fotoyu-transaction-details', async (event, { paymentInvoice, token }) => {
+  token = String(token || '').trim();
+  try {
+    const url = `${FOTOYU_API_BASE}/payment/v5/transactions/details?payment_invoice=${encodeURIComponent(paymentInvoice)}`;
+    const res = await fetchWithRetry(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const json = await res.json();
+    if (!res.ok) return { ok: false, error: json.message || `Error ${res.status}` };
+    const invoiceTx = (json.result && json.result.invoice_transactions) || [];
+    const isPackage = invoiceTx.some((it) => Array.isArray(it.package) && it.package.length > 0);
+    const isContent = invoiceTx.some((it) => Array.isArray(it.content) && it.content.length > 0);
+    // content_id dari tiap item di array "content" (transaksi satuan) --
+    // dipakai renderer buat cocokkan foto MANA yang dibeli lewat transaksi
+    // ini. Nama field persisnya belum terverifikasi pasti dari contoh
+    // nyata (baru pernah lihat contoh transaksi PAKET, belum SATUAN),
+    // makanya dicoba beberapa nama field yang paling mungkin sekaligus.
+    const contentIds = [];
+    invoiceTx.forEach((it) => {
+      (it.content || []).forEach((c) => {
+        const id = c.content_id || c.creation_id || c.id;
+        if (id) contentIds.push(id);
+      });
+    });
+    return { ok: true, isPackage, isContent, contentIds, amount: json.result ? json.result.transaction_total : null };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+// Riwayat scan breakdown "Terjual" Multi-Akun -- pola sama persis dengan
+// riwayat scan seller di halaman Analisa Event (tree-scans.json). Simpan
+// hasil scan terakhir per akun (keyed by username), supaya buka halaman
+// Multi-Akun lagi lain waktu tidak perlu scan ulang dari nol -- kecuali
+// user sengaja klik "Scan Ulang" buat ambil data terbaru (misal ada
+// penjualan baru).
+const MULTI_ACCOUNT_SCANS_FILE = path.join(app.getPath('userData'), 'multi-account-scans.json');
+
+function readMultiAccountScansFile() {
+  try {
+    if (!fs.existsSync(MULTI_ACCOUNT_SCANS_FILE)) return {};
+    return JSON.parse(fs.readFileSync(MULTI_ACCOUNT_SCANS_FILE, 'utf-8'));
+  } catch (e) {
+    return {};
+  }
+}
+
+ipcMain.handle('save-multi-account-scan', async (event, { username, eventGroups, eventLatestDate }) => {
+  try {
+    const data = readMultiAccountScansFile();
+    data[username] = { eventGroups, eventLatestDate, scannedAt: Date.now() };
+    fs.writeFileSync(MULTI_ACCOUNT_SCANS_FILE, JSON.stringify(data), 'utf-8');
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+ipcMain.handle('load-multi-account-scan', async (event, username) => {
+  const data = readMultiAccountScansFile();
+  return data[username] || null;
 });
 
 // Notifikasi "foto terjual" — pakai endpoint yang sama dengan fitur
@@ -1738,7 +1835,20 @@ async function computeImageHash(filePath) {
   // to its right - 8x8 = 64 boolean comparisons = a 64-bit fingerprint
   // that's stable across resizing/recompression but sensitive to genuinely
   // different image content.
+  //
+  // .rotate() (auto-orient via EXIF) is REQUIRED here -- without it, a
+  // camera file with an EXIF rotation tag gets hashed in its raw STORED
+  // pixel orientation, while FotoYu's reference thumbnail (already a
+  // rendered, correctly-oriented image) gets hashed normally. Comparing
+  // a 90°/180°/270°-rotated image against a correctly-oriented one
+  // produces a hash so different it always reads as "beda isi", even for
+  // the exact same photo -- this was happening for EVERY file from
+  // certain cameras, not genuine mismatches. Every other place in this
+  // file that touches pixel content (compressFile, computeImageHash's
+  // sibling in the single-file check) already calls .rotate() for
+  // exactly this reason; this one had been missed.
   const { data } = await sharp(filePath)
+    .rotate()
     .resize(9, 8, { fit: 'fill' })
     .grayscale()
     .raw()
@@ -1965,9 +2075,9 @@ const AI_UPSCALE_ENABLED_FILE = path.join(app.getPath('userData'), 'ai-upscale-e
 
 function isAiUpscaleEnabled() {
   try {
-    return JSON.parse(fs.readFileSync(AI_UPSCALE_ENABLED_FILE, 'utf8')).enabled !== false;
+    return JSON.parse(fs.readFileSync(AI_UPSCALE_ENABLED_FILE, 'utf8')).enabled === true;
   } catch (e) {
-    return true; // belum pernah diatur - default nyala
+    return false; // belum pernah diatur - default MATI, user harus centang manual
   }
 }
 
@@ -1983,6 +2093,99 @@ ipcMain.handle('save-ai-upscale-enabled', async (event, enabled) => {
 ipcMain.handle('load-ai-upscale-enabled', async () => {
   return { ok: true, enabled: isAiUpscaleEnabled() };
 });
+
+// ---------------------------------------------------------------------
+// Auto-Kirim Ulang Hi-res (added 2026-08-27) — optional, OFF by default.
+// Kalau aktif + folder arsip sudah diatur, checkNewSales() di renderer.js
+// otomatis mencoba cari file asli di folder itu (nama sama, atau kalau
+// tidak ketemu dicari berdasarkan isi foto - pakai handler
+// fotoyu-match-files-in-folder yang SUDAH ADA, sama persis dengan yang
+// dipakai "Kirim Ulang Sekaligus" manual) begitu ada foto baru laku, dan
+// langsung kirim hi-res tanpa perlu klik apa pun. Kalau file tidak
+// ketemu/tidak cocok, TIDAK ada fallback low-res otomatis di sini -
+// foto itu tetap muncul di notifikasi + halaman "Kirim Ulang" seperti
+// biasa untuk ditangani manual (prinsip yang sama seperti resendSoldPhoto:
+// tidak pernah kirim versi turun kualitas tanpa izin eksplisit).
+const AUTO_RESEND_SETTINGS_FILE = path.join(app.getPath('userData'), 'auto-resend-settings.json');
+
+function getAutoResendSettings() {
+  try {
+    const data = JSON.parse(fs.readFileSync(AUTO_RESEND_SETTINGS_FILE, 'utf8'));
+    return { enabled: data.enabled === true, folderPath: data.folderPath || null };
+  } catch (e) {
+    return { enabled: false, folderPath: null }; // belum pernah diatur - default mati
+  }
+}
+
+// Dipanggil SEKALI tiap kali app benar-benar dibuka dari awal (bukan cuma
+// reload window) -- PAKSA "enabled" jadi false lagi, terlepas dari apa
+// yang tersimpan sebelumnya (kalau user terakhir kali menutup app dalam
+// keadaan toggle menyala). folderPath yang sudah dipilih TETAP disimpan,
+// supaya user tidak perlu pilih ulang folder tiap buka app -- cuma
+// status "aktif"-nya yang selalu reset ke mati per sesi baru.
+function resetAutoResendEnabledOnStartup() {
+  try {
+    const current = getAutoResendSettings();
+    if (current.enabled) {
+      fs.writeFileSync(AUTO_RESEND_SETTINGS_FILE, JSON.stringify({
+        enabled: false,
+        folderPath: current.folderPath,
+      }));
+    }
+  } catch (e) { /* best-effort, jangan sampai gagalin startup app gara-gara ini */ }
+}
+
+ipcMain.handle('save-auto-resend-settings', async (event, settings) => {
+  try {
+    fs.writeFileSync(AUTO_RESEND_SETTINGS_FILE, JSON.stringify({
+      enabled: settings.enabled === true,
+      folderPath: settings.folderPath || null,
+    }));
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+ipcMain.handle('load-auto-resend-settings', async () => {
+  return { ok: true, ...getAutoResendSettings() };
+});
+
+// ---------------------------------------------------------------------
+// Arsip Lokal Otomatis (added 2026-08-28) — selalu aktif, tidak ada
+// toggle. Begitu satu file BENERAN sukses terupload (outcome 'done'),
+// file ASLINYA (bukan versi kompres) dicopy ke:
+//   <folder arsip yang sama dengan "Foto Terjual Otomatis">/NamaEvent/YYYY-MM-DD/nama-file.ext
+// Sengaja pakai folder yang SAMA dengan folder pencarian Auto-Kirim Ulang
+// Hi-res (getAutoResendSettings().folderPath) -- makin banyak yang
+// diupload, makin lengkap arsipnya, makin besar peluang Auto-Kirim Ulang
+// menemukan file waktu ada yang laku. Kalau folder arsip itu belum pernah
+// diatur sama sekali (folderPath null), arsip ini tidak melakukan apa-apa
+// -- diam-diam skip, tidak menahan/menggagalkan upload utama.
+function sanitizeArchiveFolderName(name) {
+  const cleaned = String(name || '').replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').trim();
+  return cleaned || 'Tanpa Nama Event';
+}
+
+function archiveUploadedFile(sourcePath, fileName, eventName, originalDate) {
+  try {
+    const { folderPath } = getAutoResendSettings();
+    if (!folderPath) return; // folder arsip belum diatur - tidak ada tujuan
+
+    const dateObj = (originalDate instanceof Date && !isNaN(originalDate)) ? originalDate : new Date();
+    const dateStr = dateObj.toISOString().slice(0, 10); // YYYY-MM-DD
+
+    const destDir = path.join(folderPath, sanitizeArchiveFolderName(eventName), dateStr);
+    fs.mkdirSync(destDir, { recursive: true });
+
+    const destPath = path.join(destDir, fileName);
+    if (!fs.existsSync(destPath)) {
+      fs.copyFileSync(sourcePath, destPath); // jangan timpa kalau kebetulan sudah ada (mis. re-upload manual)
+    }
+  } catch (e) {
+    console.warn('[archiveUploadedFile] Gagal mengarsip (dilewati, tidak menggagalkan upload):', e.message || e);
+  }
+}
 
 // Runs the bundled realesrgan-ncnn-vulkan binary as a child process.
 // Always upscales 4x using the general-purpose photo model - Picdrop's
@@ -2026,7 +2229,19 @@ function runRealesrganLocal(sourcePath, destPath) {
 }
 
 async function aiUpscaleImage(sourcePath, destPath) {
-  await runRealesrganLocal(sourcePath, destPath);
+  // runRealesrganLocal menjalankan binary eksternal LANGSUNG ke file --
+  // binary command-line seperti itu tidak membaca tag rotasi EXIF sama
+  // sekali, cuma proses piksel mentah apa adanya. Kalau sourcePath masih
+  // punya rotasi EXIF yang belum "dibakar" ke piksel, hasil AI upscale-nya
+  // ikut miring. Jadi "bakar" dulu rotasinya lewat sharp ke file
+  // sementara, baru file YANG SUDAH BENAR itu yang diproses AI.
+  const rotatedTempPath = `${sourcePath}.rotated.jpg`;
+  await sharp(sourcePath).rotate().jpeg({ quality: 100 }).toFile(rotatedTempPath);
+  try {
+    await runRealesrganLocal(rotatedTempPath, destPath);
+  } finally {
+    try { fs.unlinkSync(rotatedTempPath); } catch (e) { /* best-effort */ }
+  }
   const meta = await sharp(destPath).metadata();
   const size = fs.statSync(destPath).size;
   return { path: destPath, width: meta.width, height: meta.height, size };
@@ -2065,14 +2280,27 @@ async function resizeOrAiUpscale(sourcePath, destPath) {
 // low quality) may not have enough real detail for quality alone to push
 // it past 1MB; enlarging it proportionally does.
 async function upscaleToMeetMinSize(sourcePath, destPath) {
+  // sharp's .metadata() cuma baca HEADER file -- TIDAK menjalankan
+  // pipeline penuh, jadi memasang .rotate() sebelum .metadata() TIDAK
+  // membuat width/height yang dikembalikan otomatis tertukar walau
+  // fotonya punya rotasi EXIF 90'/270'. Kalau tidak dikoreksi manual di
+  // sini, target width/height buat resize() di bawah salah orientasi
+  // (misal target landscape dipaksakan ke foto yang SUDAH portrait pas
+  // .rotate() beneran diterapkan nanti di resize()) -- hasilnya foto
+  // teregang/distorsi parah (bukan sekadar miring seperti bug sebelumnya).
+  // EXIF orientation 5-8 = rotasi 90 derajat kelipatan, artinya
+  // width/height mentah di file itu TERTUKAR dari yang seharusnya tampil.
   const meta = await sharp(sourcePath).metadata();
-  const baseWidth = meta.width;
-  const baseHeight = meta.height;
+  const orientation = meta.orientation || 1;
+  const isSwapped = orientation >= 5 && orientation <= 8;
+  const baseWidth = isSwapped ? meta.height : meta.width;
+  const baseHeight = isSwapped ? meta.width : meta.height;
   let lastResult = null;
   for (const factor of RESEND_UPSCALE_STEPS) {
     const width = Math.round(baseWidth * factor);
     const height = Math.round(baseHeight * factor);
     await sharp(sourcePath)
+      .rotate()
       .resize(width, height, { fit: 'fill', kernel: 'lanczos3' })
       .jpeg({ quality: 95 })
       .toFile(destPath);
@@ -2652,44 +2880,6 @@ async function runCompressUploadPipeline(items, compressLimit, uploadLimit, comp
   await Promise.all([...compressRunners, ...uploadRunners]);
 }
 
-// ---------------------------------------------------------------------
-// Jadwal upload "genap" (added 2026-08-19, personal/experimental — NOT
-// for the shared master build). Part of the "Pisah Ganjil/Genap" flow:
-// odd-numbered files upload immediately as normal, but even-numbered
-// files can be held back until a scheduled clock time (so this
-// photographer's photos also refresh to the top of FotoYu's recency-
-// sorted feed later in the day, rather than only being fresh once, early,
-// and getting buried by slower manual uploaders who finish later).
-// Persisted to disk so a scheduled wave survives the app being closed and
-// reopened before the target time arrives.
-// ---------------------------------------------------------------------
-
-const SCHEDULED_UPLOAD_FILE = path.join(app.getPath('userData'), 'scheduled-upload.json');
-
-ipcMain.handle('save-scheduled-upload', async (event, data) => {
-  try {
-    fs.writeFileSync(SCHEDULED_UPLOAD_FILE, JSON.stringify(data));
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, error: String(e.message || e) };
-  }
-});
-
-ipcMain.handle('load-scheduled-upload', async () => {
-  try {
-    const data = JSON.parse(fs.readFileSync(SCHEDULED_UPLOAD_FILE, 'utf8'));
-    return { ok: true, data };
-  } catch (e) {
-    return { ok: true, data: null }; // belum pernah ada jadwal - bukan error
-  }
-});
-
-ipcMain.handle('clear-scheduled-upload', async () => {
-  try {
-    fs.unlinkSync(SCHEDULED_UPLOAD_FILE);
-  } catch (e) { /* sudah tidak ada, tidak masalah */ }
-  return { ok: true };
-});
 
 ipcMain.handle('start-upload', async (event, { files, config }) => {
   uploadCancelled = false;
@@ -2857,6 +3047,7 @@ ipcMain.handle('start-upload', async (event, { files, config }) => {
           throw creationsErr;
         }
         const outcome = regResult && regResult.message === 'OK' ? 'done' : 'failed';
+        if (outcome === 'done') archiveUploadedFile(file.path, file.name, config.fototree, originalDate);
         return { outcome, error: outcome === 'failed' ? 'Server menolak (bukan pesan OK)' : null };
       }
 
@@ -2885,6 +3076,7 @@ ipcMain.handle('start-upload', async (event, { files, config }) => {
 
       const regResult = await fotoyuRequest('/gs/v4/creations', 'POST', config.token, creationsBody);
       const outcome = regResult && regResult.message === 'OK' ? 'done' : 'failed';
+      if (outcome === 'done') archiveUploadedFile(file.path, file.name, config.fototree, originalDate);
       return { outcome, error: outcome === 'failed' ? 'Server menolak (bukan pesan OK)' : null };
     } catch (e) {
       if (e.isDuplicate) return { outcome: 'dup' };

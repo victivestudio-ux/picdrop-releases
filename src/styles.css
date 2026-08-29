@@ -605,6 +605,46 @@ textarea { resize: vertical; }
 .sc-icon-yellow { background: rgba(245,197,66,.15); color: var(--yellow); }
 .sc-icon-blue { background: rgba(99,140,255,.15); color: #7fa1ff; }
 .sc-icon-neutral { background: var(--border); color: var(--text-dim); }
+/* .sc-value/.sc-label sebelumnya tidak punya aturan warna sama sekali,
+   jadi jatuh ke warna default browser (hitam) -- nyaris tidak kebaca di
+   dark mode karena background kartu juga gelap. Pakai var(--text)/
+   var(--text-dim) supaya otomatis ikut tema aktif (terang di dark mode,
+   gelap di light mode), sama seperti elemen lain di app ini. */
+.sc-value { color: var(--text); font-size: 22px; font-weight: 700; }
+.sc-label { color: var(--text-dim); font-size: 12px; }
+.sc-unit { color: var(--text-dim); font-size: 13px; font-weight: 500; }
+.sc-sub { color: var(--text-dim); font-size: 11px; margin-top: 2px; }
+
+.multi-account-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+.multi-account-card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+}
+.multi-account-header { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.multi-account-avatar {
+  width: 40px; height: 40px; border-radius: 50%; background: var(--panel-2); flex-shrink: 0;
+  background-size: cover; background-position: center; display: flex; align-items: center; justify-content: center;
+  font-weight: 700; color: var(--text-dim);
+}
+.multi-account-name { font-weight: 700; color: var(--text); font-size: 14px; }
+.multi-account-username { font-size: 11px; color: var(--text-dim); }
+.multi-account-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
+.multi-account-stat-value { font-size: 17px; font-weight: 700; color: var(--text); }
+.multi-account-stat-label { font-size: 10px; color: var(--text-dim); margin-top: 2px; }
+.multi-account-stat-clickable { cursor: pointer; }
+.multi-account-stat-clickable:hover .multi-account-stat-value { color: var(--cyan); }
+.multi-account-eye-btn { cursor: pointer; margin-left: 4px; opacity: .8; }
+.multi-account-eye-btn:hover { opacity: 1; }
+.multi-account-event-row { padding: 10px 12px; border-radius: 8px; cursor: pointer; margin-bottom: 8px; transition: background .15s; }
+.multi-account-loading-bar {
+  position: absolute; top: 0; left: 0; height: 100%; width: 40%;
+  background: linear-gradient(90deg, transparent, var(--cyan), transparent);
+  animation: multiAccountLoadingSlide 1.2s ease-in-out infinite;
+}
+@keyframes multiAccountLoadingSlide {
+  0% { left: -40%; }
+  100% { left: 100%; }
+}
+.multi-account-event-row:hover { background: var(--panel-2); }
 
 .analytics-thumb { width: 90px; height: 90px; background-size: cover; background-position: center; cursor: pointer; border: 1px solid var(--border); }
 .analytics-thumb:hover { outline: 2px solid var(--cyan); }

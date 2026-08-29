@@ -1,6 +1,6 @@
 {
   "name": "picdrop-upload-assistant",
-  "version": "0.1.84",
+  "version": "0.1.85",
   "description": "Desktop batch photo upload dashboard for FotoYu.",
   "main": "main.js",
   "scripts": {
@@ -23,7 +23,7 @@
   },
   "build": {
     "appId": "com.picdrop.uploadassistant",
-    "productName": "Picdrop Upload Assistant",
+    "productName": "Picdrop Upload Assistant (Personal)",
     "asarUnpack": [
       "node_modules/ffprobe-static/**",
       "node_modules/ffmpeg-static/**",

@@ -149,8 +149,466 @@ navItems.forEach((btn) => {
     if (btn.dataset.page === 'resend') {
       loadResendList();
     }
+    if (btn.dataset.page === 'multiaccount') {
+      loadMultiAccountDashboard();
+    }
   });
 });
+
+// =====================================================================
+// MULTI-AKUN DASHBOARD (added 2026-08-28)
+// =====================================================================
+// Ringkasan semua akun tersimpan sekaligus, tanpa perlu ganti-ganti akun
+// aktif satu-satu. load-sessions sudah balikin token yang masih valid
+// untuk SEMUA akun tersimpan (bukan cuma yang aktif) -- jadi tidak perlu
+// login ulang.
+//
+// CATATAN (2026-08-28): fotoyuCreationsCounts(null, token).total_sold
+// awalnya dipakai untuk angka "Terjual", tapi ternyata selalu balik 0
+// untuk permintaan tanpa filter tanggal (field ini kelihatannya cuma
+// dihitung server untuk query per-tanggal). Diganti dengan cara yang
+// SAMA seperti fotoyuTopEventsBySales: fetch filter=sold TANPA tanggal
+// (dipaginasi), lalu hitung dari jumlah item asli -- akurat, dan hasil
+// fetch-nya di-cache per akun supaya bisa dipakai lagi kalau angkanya
+// diklik (breakdown per Event > per awalan nama file), tanpa fetch ulang.
+const MULTI_ACCOUNT_SAFETY_MAX_PAGES = 1000; // 1000 x 20 = 20.000 foto -- jaring pengaman scan LENGKAP (dipicu klik Event), bukan buat loading awal
+const MULTI_ACCOUNT_QUICK_LOAD_PAGE_CAP = 50; // 50 x 20 = maks 1000 foto -- dipakai loading awal, biar halaman Multi-Akun kebuka cepat
+
+let multiAccountSaldoRevealedSet = new Set(); // username-username yang lagi ditampilkan saldonya
+const multiAccountSoldItemsCache = {}; // username -> array item foto terjual (dibatasi cepat, dari loading awal halaman)
+
+// Dipakai waktu halaman Multi-Akun PERTAMA kali dimuat -- DIBATASI biar
+// cepat (bukan tempatnya scan lengkap tanpa batas). Buat angka "Terjual"
+// di kartu (dengan tanda "+" kalau kena batas) dan buat sample 500 foto
+// tahap 1 breakdown (lihat openMultiAccountSoldBreakdown). Scan LENGKAP
+// tanpa batas (buat akurasi per-Event) ada di fungsi terpisah
+// fetchAllSoldItemsForAccountFull, cuma dipicu waktu Event benar-benar
+// diklik -- lihat openMultiAccountEventDetailPopup.
+// Fetch N halaman SEKALIGUS secara paralel per putaran (bukan satu-satu
+// berurutan) -- jauh lebih cepat untuk akun dengan riwayat sangat banyak.
+// Berhenti begitu ada halaman yang kosong/kurang dari 20 item (tandanya
+// sudah sampai akhir data).
+async function fetchSoldPagesInParallel(token, maxPage, batchSize) {
+  const items = [];
+  let page = 1;
+  let reachedEnd = false;
+  while (!reachedEnd && page <= maxPage) {
+    const pageNumbers = [];
+    for (let i = 0; i < batchSize && (page + i) <= maxPage; i++) pageNumbers.push(page + i);
+    const results = await Promise.all(pageNumbers.map((p) => window.api.fotoyuCreationsList('', p, token, 'sold').catch(() => null)));
+    for (const res of results) {
+      if (!res || !res.ok || res.items.length === 0) { reachedEnd = true; break; }
+      items.push(...res.items);
+      if (res.items.length < 20) { reachedEnd = true; break; }
+    }
+    page += batchSize;
+  }
+  return { items, capped: !reachedEnd && page > maxPage };
+}
+
+async function fetchAllSoldItemsForAccount(token) {
+  return fetchSoldPagesInParallel(token, MULTI_ACCOUNT_QUICK_LOAD_PAGE_CAP, 10);
+}
+
+// Scan LENGKAP tanpa batas (sampai jaring pengaman 20.000 foto) -- HANYA
+// dipicu waktu user benar-benar klik masuk ke rincian per-Event, supaya
+// loading awal halaman Multi-Akun tetap cepat.
+async function fetchAllSoldItemsForAccountFull(token) {
+  const { items } = await fetchSoldPagesInParallel(token, MULTI_ACCOUNT_SAFETY_MAX_PAGES, 10);
+  return items;
+}
+
+function extractFilenamePrefix(title) {
+  const base = String(title || '').replace(/\.[^.]+$/, '');
+  const m = base.match(/^([A-Za-z_]+)/);
+  const prefix = m ? m[1].replace(/_+$/, '') : '';
+  return prefix || 'Lainnya';
+}
+
+async function loadMultiAccountDashboard() {
+  const grid = document.getElementById('multiAccountGrid');
+  const inlineArea = document.getElementById('multiAccountEventListInline');
+  if (!grid) return;
+  grid.innerHTML = '<div class="hint-text" style="padding:16px 0;">Memuat…</div>';
+  if (inlineArea) inlineArea.innerHTML = '';
+
+  const sessionsRes = await window.api.loadSessions();
+  const accounts = sessionsRes.accounts || [];
+  if (accounts.length === 0) {
+    grid.innerHTML = '<div class="hint-text" style="padding:16px 0;">Belum ada akun tersimpan. Tambahkan akun lewat halaman Accounts dulu.</div>';
+    return;
+  }
+
+  // Tiap akun: counts (buat Total Foto) + saldo + daftar foto terjual (buat
+  // Terjual yang akurat + breakdown nanti kalau diklik), semua akun juga
+  // diproses paralel -- total waktu tunggu kira-kira sama seperti memuat 1
+  // akun saja, bukan N kali lebih lama.
+  const results = await Promise.all(accounts.map(async (acc) => {
+    const [countsRes, balanceRes, soldRes] = await Promise.all([
+      window.api.fotoyuCreationsCounts(null, acc.token).catch(() => null),
+      window.api.fotoyuGetBalance(acc.token).catch(() => null),
+      fetchAllSoldItemsForAccount(acc.token).catch(() => ({ items: [], capped: false })),
+    ]);
+    multiAccountSoldItemsCache[acc.username] = soldRes.items;
+    const totalFoto = countsRes && countsRes.ok && countsRes.counts ? (countsRes.counts.total_data || 0) : null;
+    const terjual = soldRes.items.length;
+    const terjualCapped = soldRes.capped;
+    const saldo = balanceRes && balanceRes.ok
+      ? (balanceRes.balance || 0) + (balanceRes.pendingBalance || 0) + (balanceRes.excessBalance || 0)
+      : null;
+    return { acc, totalFoto, terjual, terjualCapped, saldo };
+  }));
+
+  grid.innerHTML = results.map(({ acc, totalFoto, terjual, terjualCapped, saldo }) => {
+    const initial = (acc.fullName || acc.username || '?').trim().charAt(0).toUpperCase();
+    const avatarStyle = acc.photo ? `background-image:url('${acc.photo}');` : '';
+    const terjualLabel = terjualCapped ? `${terjual}+` : terjual.toLocaleString('id-ID');
+    const saldoText = saldo != null ? saldo.toLocaleString('id-ID') : '—';
+    const revealed = multiAccountSaldoRevealedSet.has(acc.username);
+    return `
+      <div class="multi-account-card">
+        <div class="multi-account-header">
+          <div class="multi-account-avatar" style="${avatarStyle}">${acc.photo ? '' : initial}</div>
+          <div>
+            <div class="multi-account-name">${acc.fullName || acc.username}</div>
+            <div class="multi-account-username">@${acc.username}</div>
+          </div>
+        </div>
+        <div class="multi-account-stats">
+          <div>
+            <div class="multi-account-stat-value">${totalFoto != null ? totalFoto.toLocaleString('id-ID') : '—'}</div>
+            <div class="multi-account-stat-label">Total Foto</div>
+          </div>
+          <div class="multi-account-stat-clickable" data-username="${acc.username}" title="Klik untuk lihat rincian per Event">
+            <div class="multi-account-stat-value" style="cursor:pointer; text-decoration:underline dotted;">${terjualLabel}</div>
+            <div class="multi-account-stat-label">Terjual</div>
+          </div>
+          <div>
+            <div class="multi-account-stat-value multi-account-saldo" data-value="${saldoText}" data-username="${acc.username}">${revealed ? saldoText : '••••••'}</div>
+            <div class="multi-account-stat-label">
+              Saldo Aktif
+              <span class="multi-account-eye-btn" data-username="${acc.username}" title="${revealed ? 'Sembunyikan saldo' : 'Tampilkan saldo'}">${revealed ? '🙈' : '👁'}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  grid.querySelectorAll('.multi-account-stat-clickable').forEach((el) => {
+    el.addEventListener('click', () => openMultiAccountSoldBreakdown(el.dataset.username));
+  });
+
+  // Tombol mata PER-AKUN -- klik di satu kartu tidak mempengaruhi kartu
+  // lain, beda dari versi awal yang 1 tombol global di header.
+  grid.querySelectorAll('.multi-account-eye-btn').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const username = el.dataset.username;
+      const saldoEl = grid.querySelector(`.multi-account-saldo[data-username="${username}"]`);
+      if (!saldoEl) return;
+      if (multiAccountSaldoRevealedSet.has(username)) {
+        multiAccountSaldoRevealedSet.delete(username);
+        saldoEl.textContent = '••••••';
+        el.textContent = '👁';
+        el.title = 'Tampilkan saldo';
+      } else {
+        multiAccountSaldoRevealedSet.add(username);
+        saldoEl.textContent = saldoEl.dataset.value;
+        el.textContent = '🙈';
+        el.title = 'Sembunyikan saldo';
+      }
+    });
+  });
+}
+
+document.getElementById('multiAccountRefreshBtn')?.addEventListener('click', loadMultiAccountDashboard);
+
+const MULTI_ACCOUNT_CHART_COLORS = ['#22d3ee', '#a78bfa', '#f59e0b', '#34d399', '#f472b6', '#60a5fa', '#fb923c', '#4ade80', '#c084fc', '#facc15'];
+let multiAccountBreakdownState = null; // { acc, eventGroups } -- dicache selama tampilan breakdown ini terbuka
+
+// Breakdown "Terjual", SATU KALI SCAN LANGSUNG (bukan sample dulu baru
+// akurat belakangan -- itu terasa membingungkan). Klik angka Terjual ->
+// langsung scan SEMUA riwayat foto terjual (tanpa batas) + fetch detail
+// tiap foto (buat tahu nama Event-nya, karena data mentah tidak bawa info
+// itu) -> hasilnya akurat 100% dan langsung dikelompokkan per Event,
+// tampil LANGSUNG di bawah kartu (bukan popup). Baru waktu klik salah
+// satu Event, popup muncul (data sudah ada di cache, tidak scan ulang).
+// Map <-> plain object, buat serialisasi ke JSON waktu disimpan
+// (window.storage/IPC tidak bisa simpan Map langsung).
+function serializeEventGroups(eventGroups) {
+  const obj = {};
+  for (const [eventName, prefixMap] of eventGroups.entries()) {
+    obj[eventName] = Object.fromEntries(prefixMap);
+  }
+  return obj;
+}
+function deserializeEventGroups(obj) {
+  const eventGroups = new Map();
+  for (const eventName of Object.keys(obj || {})) {
+    eventGroups.set(eventName, new Map(Object.entries(obj[eventName])));
+  }
+  return eventGroups;
+}
+
+// Riwayat scan disimpan per akun (mirip fitur "Scan Ulang" di Analisa
+// Event) -- kalau sudah pernah scan sebelumnya, buka halaman lagi lain
+// waktu langsung tampil dari cache TANPA scan ulang. Tombol "Scan Ulang"
+// di daftar Event buat ambil data terbaru kalau ada penjualan baru.
+// forceRescan=true melewati cache dan scan dari nol.
+async function openMultiAccountSoldBreakdown(username, forceRescan) {
+  const inlineArea = document.getElementById('multiAccountEventListInline');
+  try {
+    const accounts = (await window.api.loadSessions()).accounts || [];
+    const acc = accounts.find((a) => a.username === username);
+    if (!acc) return;
+    if (!inlineArea) return;
+
+    if (!forceRescan) {
+    let loadErrorMsg = '';
+    const hasLoadFn = typeof window.api.loadMultiAccountScan === 'function';
+    if (!hasLoadFn) loadErrorMsg = 'window.api.loadMultiAccountScan tidak ditemukan';
+    const cached = hasLoadFn
+      ? await window.api.loadMultiAccountScan(username).catch((e) => { loadErrorMsg = String(e.message || e); return null; })
+      : null;
+    if (cached) {
+      multiAccountBreakdownState = {
+        acc,
+        eventGroups: deserializeEventGroups(cached.eventGroups),
+        eventLatestDate: new Map(Object.entries(cached.eventLatestDate || {})),
+        scannedAt: cached.scannedAt,
+      };
+      renderMultiAccountEventList();
+      return;
+    }
+    if (inlineArea && (hasLoadFn ? loadErrorMsg : true)) {
+      // Belum ada cache tersimpan ATAU gagal load -- tampilkan status
+      // sebentar sebelum lanjut scan, biar kelihatan kenapa scan ulang.
+      inlineArea.innerHTML = `<div class="panel" style="text-align:center; padding:16px;"><p style="color:#f59e0b; font-size:13px; margin:0;">${loadErrorMsg ? ('⚠️ ' + loadErrorMsg) : 'Belum ada riwayat scan tersimpan untuk akun ini, memulai scan baru…'}</p></div>`;
+      await new Promise((r) => setTimeout(r, 800));
+    }
+  }
+
+  inlineArea.innerHTML = `
+    <div class="panel" style="text-align:center; padding:32px 16px;">
+      <div style="margin-bottom:14px; font-weight:600;">Mengambil semua riwayat foto terjual…</div>
+      <div style="max-width:360px; margin:0 auto; height:10px; border-radius:5px; background:var(--panel-2); overflow:hidden; position:relative;">
+        <div class="multi-account-loading-bar"></div>
+      </div>
+    </div>
+  `;
+
+  const items = await fetchAllSoldItemsForAccountFull(acc.token);
+
+  inlineArea.innerHTML = `
+    <div class="panel" style="text-align:center; padding:32px 16px;">
+      <div style="margin-bottom:14px; font-weight:600;">Mengelompokkan per Event… (<span id="multiAccountProgressText">0/${items.length}</span>)</div>
+      <div style="max-width:360px; margin:0 auto; height:10px; border-radius:5px; background:var(--panel-2); overflow:hidden; position:relative;">
+        <div class="multi-account-loading-bar"></div>
+      </div>
+    </div>
+  `;
+
+  const DETAIL_CONCURRENCY = 20;
+  const eventGroups = new Map(); // eventName -> Map(prefix -> array item)
+  const eventLatestDate = new Map(); // eventName -> tanggal foto TERBARU (original_at), proxy tanggal acara
+
+  for (let i = 0; i < items.length; i += DETAIL_CONCURRENCY) {
+    const batch = items.slice(i, i + DETAIL_CONCURRENCY);
+    const details = await Promise.all(batch.map((item) => window.api.fotoyuCreationDetails(item.content_id, acc.token).catch(() => null)));
+    details.forEach((detRes, batchIdx) => {
+      const item = batch[batchIdx];
+      const eventName = (detRes && detRes.ok && detRes.detail && detRes.detail.tags && detRes.detail.tags[0] && detRes.detail.tags[0].name) || 'Event tidak diketahui';
+      const prefix = extractFilenamePrefix(item.title);
+      if (!eventGroups.has(eventName)) eventGroups.set(eventName, new Map());
+      const prefixMap = eventGroups.get(eventName);
+      if (!prefixMap.has(prefix)) prefixMap.set(prefix, []);
+      prefixMap.get(prefix).push(item);
+
+      const dateStr = item.original_at;
+      if (dateStr && (!eventLatestDate.has(eventName) || dateStr > eventLatestDate.get(eventName))) {
+        eventLatestDate.set(eventName, dateStr);
+      }
+    });
+    const checked = Math.min(i + DETAIL_CONCURRENCY, items.length);
+    const progressText = document.getElementById('multiAccountProgressText');
+    if (progressText) progressText.textContent = `${checked}/${items.length}`;
+  }
+
+  const scannedAt = Date.now();
+  multiAccountBreakdownState = { acc, eventGroups, eventLatestDate, scannedAt };
+  let saveDebugMsg = '';
+  if (typeof window.api.saveMultiAccountScan === 'function') {
+    const saveRes = await window.api.saveMultiAccountScan(username, serializeEventGroups(eventGroups), Object.fromEntries(eventLatestDate)).catch((e) => ({ ok: false, error: String(e.message || e) }));
+    saveDebugMsg = saveRes && saveRes.ok ? '' : `⚠️ Gagal menyimpan riwayat scan: ${saveRes ? saveRes.error : 'tidak diketahui'}`;
+  } else {
+    saveDebugMsg = '⚠️ window.api.saveMultiAccountScan tidak ditemukan (preload.js belum ter-update dengan benar)';
+  }
+  renderMultiAccountEventList(saveDebugMsg);
+  } catch (e) {
+    // Kalau ada error apapun di dalam proses ini, tampilkan pesannya
+    // di layar (bukan diam-diam gagal tanpa reaksi apapun) -- supaya
+    // gampang dilaporkan/diagnosa.
+    if (inlineArea) {
+      inlineArea.innerHTML = `<div class="panel"><p class="hint-text">Gagal memuat rincian: ${String(e.message || e)}</p></div>`;
+    }
+  }
+}
+
+// Tingkat 1: daftar Event LANGSUNG di bawah kartu (bukan popup), urut
+// berdasar tanggal acara terbaru (proxy dari original_at foto), jumlah
+// foto sudah AKURAT 100% (bukan perkiraan lagi, karena sudah scan semua).
+function renderMultiAccountEventList(debugMsg) {
+  const inlineArea = document.getElementById('multiAccountEventListInline');
+  if (!inlineArea || !multiAccountBreakdownState) return;
+  const { acc, eventGroups, eventLatestDate, scannedAt } = multiAccountBreakdownState;
+
+  const eventTotalOf = (prefixMap) => Array.from(prefixMap.values()).reduce((s, arr) => s + arr.length, 0);
+
+  const sortedEvents = Array.from(eventGroups.entries()).sort((a, b) => {
+    const dateA = eventLatestDate.get(a[0]) || '';
+    const dateB = eventLatestDate.get(b[0]) || '';
+    return dateB.localeCompare(dateA); // terbaru duluan
+  });
+
+  const rowsHtml = sortedEvents.map(([eventName, prefixMap], idx) => {
+    const eventTotal = eventTotalOf(prefixMap);
+    const color = MULTI_ACCOUNT_CHART_COLORS[idx % MULTI_ACCOUNT_CHART_COLORS.length];
+    return `
+      <div class="multi-account-event-row" data-event="${encodeURIComponent(eventName)}">
+        <span style="font-weight:600; display:flex; align-items:center; gap:8px;">
+          <span style="width:10px; height:10px; border-radius:3px; background:${color}; flex-shrink:0;"></span>
+          ${eventName}
+        </span>
+        <span class="hint-text">${eventTotal} foto ›</span>
+      </div>
+    `;
+  }).join('') || '<div class="hint-text">Tidak ada foto terjual.</div>';
+
+  const scannedAtText = scannedAt
+    ? new Date(scannedAt).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })
+    : '—';
+
+  const debugHtml = debugMsg ? `<p style="margin:0 0 10px; color:#f59e0b; font-size:13px;">${debugMsg}</p>` : '';
+
+  inlineArea.innerHTML = `
+    <div class="panel">
+      <div class="panel-title-row" style="display:flex; justify-content:space-between; align-items:center;">
+        <div class="panel-title">Rincian Terjual — ${acc.fullName || acc.username}</div>
+        <button class="btn btn-outline btn-sm" id="multiAccountRescanBtn">🔄 Scan Ulang</button>
+      </div>
+      ${debugHtml}
+      <p class="hint-text" style="margin:4px 0 14px;">Terakhir di-scan: ${scannedAtText} — kalau ada penjualan baru sejak itu, klik "Scan Ulang". Klik salah satu Event untuk lihat rincian per fotografer/kamera.</p>
+      ${rowsHtml}
+    </div>
+  `;
+  document.getElementById('multiAccountRescanBtn')?.addEventListener('click', () => openMultiAccountSoldBreakdown(acc.username, true));
+  inlineArea.querySelectorAll('.multi-account-event-row').forEach((el) => {
+    el.style.cssText = 'display:flex; justify-content:space-between; align-items:center; padding:10px 12px; border-radius:8px; cursor:pointer; margin-bottom:6px; transition:background .15s;';
+    el.addEventListener('mouseenter', () => { el.style.background = 'var(--panel-2)'; });
+    el.addEventListener('mouseleave', () => { el.style.background = ''; });
+    el.addEventListener('click', () => openMultiAccountEventDetailPopup(decodeURIComponent(el.dataset.event)));
+  });
+}
+
+// Tingkat 2 (POPUP): data sudah lengkap dari scan tunggal di atas, jadi
+// di sini TIDAK ADA scan tambahan lagi -- langsung render.
+function openMultiAccountEventDetailPopup(eventName) {
+  let overlay = document.getElementById('multiAccountBreakdownOverlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'multiAccountBreakdownOverlay';
+    overlay.className = 'gallery-overlay';
+    // Inline eksplisit sebagai jaring pengaman -- pastikan overlay ini
+    // SELALU center penuh layar, terlepas dari aturan CSS lain manapun.
+    overlay.style.cssText = 'display:none; position:fixed; inset:0; background:rgba(15,23,42,.55); z-index:200;';
+    document.body.appendChild(overlay);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.classList.remove('open'); });
+  }
+  overlay.classList.add('open');
+  overlay.style.display = 'block';
+  renderMultiAccountEventDetail(eventName);
+}
+
+function renderMultiAccountEventDetail(eventName) {
+  const overlay = document.getElementById('multiAccountBreakdownOverlay');
+  if (!overlay || !multiAccountBreakdownState) return;
+  const { eventGroups } = multiAccountBreakdownState;
+  const prefixMap = eventGroups.get(eventName);
+  if (!prefixMap) return;
+
+  const entries = Array.from(prefixMap.entries())
+    .map(([prefix, arr]) => [prefix, arr, arr.length])
+    .sort((a, b) => b[2] - a[2]);
+  const eventTotal = entries.reduce((s, [, , total]) => s + total, 0);
+  const maxCount = Math.max(...entries.map(([, , total]) => total), 1);
+
+  // Cuma nama awalan file (fotografer/kamera) + jumlah foto -- label
+  // Satuan/Paket dihapus (dulu cuma estimasi pola, bukan data pasti).
+  const rowsHtml = entries.map(([prefix, arr, total], idx) => {
+    const widthPct = (total / maxCount) * 100; // lebar bar dibanding awalan nama file paling laku
+    const color = MULTI_ACCOUNT_CHART_COLORS[idx % MULTI_ACCOUNT_CHART_COLORS.length];
+    return `
+      <div class="multi-account-event-row" data-prefix="${encodeURIComponent(prefix)}" style="margin-bottom:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; font-size:13px; margin-bottom:4px;">
+          <span style="font-weight:600;">${prefix}</span>
+          <span class="hint-text">${total} foto ›</span>
+        </div>
+        <div style="width:${widthPct}%; height:14px; border-radius:5px; background:${color}; transition:width .4s;"></div>
+      </div>
+    `;
+  }).join('');
+
+  const noteHtml = `<p class="hint-text" style="margin:0 0 14px;">Klik salah satu baris untuk lihat daftar fotonya.</p>`;
+
+  overlay.innerHTML = `
+    <div class="gallery-card photo-detail-card" style="position:fixed; top:50%; left:calc(50% + 130px); transform:translate(-50%,-50%); width:90%;">
+      <div class="gallery-header">
+        <button class="btn btn-outline btn-sm" id="multiAccountBackBtn" style="margin-right:8px;">← Kembali</button>
+        <h3 style="flex:1;">${eventName} <span class="hint-text">(${eventTotal} foto)</span></h3>
+        <button class="gallery-close" id="multiAccountBreakdownCloseBtn">✕</button>
+      </div>
+      <div style="padding:16px; max-height:65vh; overflow-y:auto;">${noteHtml}${rowsHtml}</div>
+    </div>
+  `;
+  document.getElementById('multiAccountBreakdownCloseBtn').addEventListener('click', () => { overlay.classList.remove('open'); overlay.style.display = 'none'; });
+  document.getElementById('multiAccountBackBtn').addEventListener('click', () => { overlay.classList.remove('open'); overlay.style.display = 'none'; });
+  overlay.querySelectorAll('.multi-account-event-row').forEach((el) => {
+    el.addEventListener('click', () => renderMultiAccountPrefixPhotos(eventName, decodeURIComponent(el.dataset.prefix)));
+  });
+}
+
+// Tingkat 3: daftar foto ASLI (thumbnail) dari 1 awalan nama file di 1
+// Event -- item.url sudah ada dari data yang sudah difetch sebelumnya,
+// tidak perlu fetch tambahan lagi.
+function renderMultiAccountPrefixPhotos(eventName, prefix) {
+  const overlay = document.getElementById('multiAccountBreakdownOverlay');
+  if (!overlay || !multiAccountBreakdownState) return;
+  const { eventGroups } = multiAccountBreakdownState;
+  const items = (eventGroups.get(eventName) || new Map()).get(prefix) || [];
+
+  const gridHtml = items.map((item, idx) => `
+    <div class="multi-account-photo-thumb" data-idx="${idx}" style="border-radius:8px; overflow:hidden; background:var(--panel-2); aspect-ratio:1; cursor:zoom-in;">
+      <img src="${item.url || ''}" style="width:100%; height:100%; object-fit:cover; display:block;" alt="" onerror="this.style.visibility='hidden'" />
+    </div>
+  `).join('') || '<div class="hint-text">Tidak ada foto.</div>';
+
+  overlay.innerHTML = `
+    <div class="gallery-card photo-detail-card" style="position:fixed; top:50%; left:calc(50% + 130px); transform:translate(-50%,-50%); width:90%;">
+      <div class="gallery-header">
+        <button class="btn btn-outline btn-sm" id="multiAccountBackBtn" style="margin-right:8px;">← Kembali</button>
+        <h3 style="flex:1;">${prefix} — ${eventName} <span class="hint-text">(${items.length} foto)</span></h3>
+        <button class="gallery-close" id="multiAccountBreakdownCloseBtn">✕</button>
+      </div>
+      <div style="padding:16px; max-height:65vh; overflow-y:auto; display:grid; grid-template-columns:repeat(auto-fill, minmax(110px, 1fr)); gap:8px;">${gridHtml}</div>
+    </div>
+  `;
+  overlay.querySelectorAll('.multi-account-photo-thumb').forEach((el) => {
+    el.addEventListener('click', () => openMultiAccountPhotoLightbox(items, parseInt(el.dataset.idx, 10)));
+  });
+  document.getElementById('multiAccountBreakdownCloseBtn').addEventListener('click', () => { overlay.classList.remove('open'); overlay.style.display = 'none'; });
+  document.getElementById('multiAccountBackBtn').addEventListener('click', () => renderMultiAccountEventDetail(eventName));
+}
 
 // "Buka Panduan Lengkap" button inside Settings — jumps straight to the
 // Panduan page, same as clicking the sidebar nav item.
@@ -1198,7 +1656,7 @@ async function openPhotoDetail(contentId) {
         <button class="gallery-close" id="photoDetailCloseBtn">✕</button>
       </div>
       <div class="photo-detail-body">
-        <img class="photo-detail-img" src="${d.url || ''}" alt="" />
+        <img class="photo-detail-img" id="photoDetailMainImg" src="${d.url || ''}" alt="" style="cursor:zoom-in;" title="Klik untuk perbesar" />
         <div class="photo-detail-info">
           <div class="tree-detail-row"><span>FotoTree</span><span>${fototreeName}</span></div>
           <div class="tree-detail-row"><span>Lokasi</span><span>${(d.location && d.location.name) || '—'}</span></div>
@@ -1228,6 +1686,29 @@ async function openPhotoDetail(contentId) {
     </div>
   `;
   document.getElementById('photoDetailCloseBtn').addEventListener('click', () => overlay.classList.remove('open'));
+
+  // Klik foto utama -> perbesar dalam lightbox terpisah (di atas modal
+  // detail ini). Klik lagi di mana saja pada lightbox, atau tombol X-nya,
+  // untuk menutup dan kembali ke modal detail.
+  document.getElementById('photoDetailMainImg')?.addEventListener('click', () => {
+    let lightbox = document.getElementById('photoZoomLightbox');
+    if (!lightbox) {
+      lightbox = document.createElement('div');
+      lightbox.id = 'photoZoomLightbox';
+      lightbox.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.9); z-index:1002; display:flex; align-items:center; justify-content:center; padding:24px; cursor:zoom-out;';
+      document.body.appendChild(lightbox);
+      lightbox.addEventListener('click', () => { lightbox.style.display = 'none'; });
+    }
+    lightbox.innerHTML = `
+      <img src="${d.url || ''}" alt="" style="max-width:100%; max-height:100%; object-fit:contain; border-radius:8px;" />
+      <button id="photoZoomCloseBtn" style="position:fixed; top:20px; right:24px; background:none; border:none; color:#fff; font-size:28px; cursor:pointer; line-height:1;">✕</button>
+    `;
+    lightbox.style.display = 'flex';
+    document.getElementById('photoZoomCloseBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      lightbox.style.display = 'none';
+    });
+  });
 }
 
 const loginOverlay = document.getElementById('loginOverlay');
@@ -2291,6 +2772,28 @@ function renderNotifPanel() {
   });
 }
 
+// Notifikasi desktop native (Windows Action Center / macOS Notification
+// Center) -- Web Notification API bawaan Electron, tidak butuh IPC atau
+// izin tambahan. Klik notifikasinya langsung fokus ke jendela app dan
+// buka halaman "Kirim Ulang".
+function showSaleDesktopNotification(item) {
+  try {
+    const priceLabel = item.price != null ? `Rp ${Number(item.price).toLocaleString('id-ID')}` : '';
+    const notif = new Notification('📸 Foto Laku!', {
+      body: [item.title, item.eventName, priceLabel].filter(Boolean).join(' · ') || 'Ada foto baru terjual.',
+      icon: 'assets/app-icon.png',
+      silent: false,
+    });
+    notif.onclick = () => {
+      window.focus();
+      document.querySelector('.nav-item[data-page="resend"]')?.click();
+    };
+  } catch (e) {
+    // Notifikasi gagal (mis. OS tidak izinkan) -- diam-diam saja, jangan
+    // ganggu alur utama cek penjualan.
+  }
+}
+
 async function checkNewSales() {
   const token = document.getElementById('apiToken')?.value || '';
   if (!token) return;
@@ -2306,9 +2809,22 @@ async function checkNewSales() {
         price: it.price ?? it.final_price ?? null,
         purchasedAt: it.purchased_at || null,
       }));
-      notifItems = [...fresh, ...notifItems].slice(0, 20);
-      notifUnreadCount += fresh.length;
-      renderNotifPanel();
+
+      // Notif desktop untuk SETIAP foto laku, langsung waktu terdeteksi --
+      // tidak perlu buka app buat tahu. Ditembak sebelum tahu hasil
+      // Auto-Kirim Ulang (berhasil atau tidak), supaya user langsung dapat
+      // kabar secepat mungkin.
+      fresh.forEach(showSaleDesktopNotification);
+
+      // Coba Auto-Kirim Ulang dulu (kalau aktif) -- cuma yang GAGAL/tidak
+      // ketemu file-nya yang lanjut masuk ke notifikasi manual di bawah.
+      const unresolved = await autoResendFreshSales(token, fresh, res.newSales);
+
+      if (unresolved.length > 0) {
+        notifItems = [...unresolved, ...notifItems].slice(0, 20);
+        notifUnreadCount += unresolved.length;
+        renderNotifPanel();
+      }
     }
     if (res.latestContentId) localStorage.setItem(SALES_LAST_SEEN_KEY, res.latestContentId);
   } catch (e) {
@@ -2634,12 +3150,28 @@ async function loadResendList() {
   if (!token) return;
   const list = document.getElementById('resendList');
   if (list) list.innerHTML = '<div class="hint-text" style="padding:16px 0;">Memuat…</div>';
-  const res = await window.api.fotoyuCreationsList('', 1, token, 'resend');
-  if (!res.ok) {
-    if (list) list.innerHTML = `<div class="hint-text" style="padding:16px 0;">Gagal memuat: ${res.error}</div>`;
-    return;
+
+  // BUG lama: cuma fetch halaman 1 (maks 20 foto), jadi kalau backlog
+  // "Kirim Ulang" lebih dari 20 foto, sisanya tidak pernah kelihatan --
+  // ketahuan waktu dibandingkan langsung dengan angka di web FotoYu.
+  // Sekarang loop semua halaman sampai habis.
+  const RESEND_LIST_SAFETY_MAX_PAGES = 200; // 200 x 20 = 4000 foto, jaring pengaman
+  const items = [];
+  for (let page = 1; page <= RESEND_LIST_SAFETY_MAX_PAGES; page++) {
+    const res = await window.api.fotoyuCreationsList('', page, token, 'resend');
+    if (!res.ok) {
+      if (page === 1) {
+        if (list) list.innerHTML = `<div class="hint-text" style="padding:16px 0;">Gagal memuat: ${res.error}</div>`;
+        return;
+      }
+      break; // sudah dapat sebagian, halaman berikutnya error -- pakai yang sudah didapat
+    }
+    if (res.items.length === 0) break;
+    items.push(...res.items);
+    if (res.items.length < 20) break; // halaman terakhir
   }
-  resendItems = res.items;
+
+  resendItems = items;
   renderResendList();
 }
 
@@ -2812,7 +3344,11 @@ document.getElementById('resendRefreshBtn')?.addEventListener('click', loadResen
 function updateBulkButtonMode() {
   const btn = document.getElementById('resendAllBtn');
   const selectAllBtn = document.getElementById('resendSelectAllBtn');
-  if (selectAllBtn) selectAllBtn.style.display = resendSelectMode ? 'inline-block' : 'none';
+  if (selectAllBtn) {
+    selectAllBtn.style.display = resendSelectMode ? 'inline-block' : 'none';
+    const allSelected = resendItems.length > 0 && resendItems.every((it) => resendSelected.has(it.content_id));
+    selectAllBtn.textContent = allSelected ? '⬜ Batal Pilih Semua' : '☑️ Pilih Semua';
+  }
   if (!btn) return;
   if (!resendSelectMode) {
     btn.textContent = '📤 Kirim Ulang Sekaligus';
@@ -2827,7 +3363,12 @@ function updateBulkButtonMode() {
 }
 
 document.getElementById('resendSelectAllBtn')?.addEventListener('click', () => {
-  resendItems.forEach((it) => resendSelected.add(it.content_id));
+  const allSelected = resendItems.length > 0 && resendItems.every((it) => resendSelected.has(it.content_id));
+  if (allSelected) {
+    resendSelected.clear();
+  } else {
+    resendItems.forEach((it) => resendSelected.add(it.content_id));
+  }
   renderResendList();
 });
 
@@ -3029,7 +3570,7 @@ async function loadAiUpscaleToggle() {
   const toggle = document.getElementById('aiUpscaleEnabledToggle');
   if (!toggle) return;
   const res = await window.api.loadAiUpscaleEnabled();
-  toggle.checked = res.ok ? res.enabled : true;
+  toggle.checked = res.ok ? res.enabled : false;
 }
 
 document.getElementById('aiUpscaleEnabledToggle')?.addEventListener('change', (e) => {
@@ -3037,3 +3578,342 @@ document.getElementById('aiUpscaleEnabledToggle')?.addEventListener('change', (e
 });
 
 loadAiUpscaleToggle();
+
+// =====================================================================
+// AUTO-KIRIM ULANG HI-RES (added 2026-08-27, OFF by default)
+// =====================================================================
+let autoResendSettings = { enabled: false, folderPath: null };
+
+function renderAutoResendFolderLabel() {
+  const label = document.getElementById('autoResendFolderLabel');
+  if (!label) return;
+  label.textContent = autoResendSettings.folderPath || 'Belum dipilih';
+}
+
+async function loadAutoResendSettingsUI() {
+  const toggle = document.getElementById('autoResendEnabledToggle');
+  const res = await window.api.loadAutoResendSettings();
+  if (res.ok) autoResendSettings = { enabled: res.enabled, folderPath: res.folderPath };
+  if (toggle) toggle.checked = autoResendSettings.enabled;
+  renderAutoResendFolderLabel();
+}
+
+document.getElementById('autoResendEnabledToggle')?.addEventListener('change', async (e) => {
+  try {
+  autoResendSettings.enabled = e.target.checked;
+  window.api.logResendDebug?.('[autoResendToggle] berubah', { enabled: autoResendSettings.enabled, folderPath: autoResendSettings.folderPath });
+  if (autoResendSettings.enabled && !autoResendSettings.folderPath) {
+    showStyledAlert('Pilih folder dulu', 'Aktifkan setelah memilih folder arsip di bawah — kalau tidak, sistem tidak tahu harus cari file di mana.');
+  }
+  window.api.saveAutoResendSettings(autoResendSettings);
+  window.api.logResendDebug?.('[autoResendToggle] tepat sebelum cek kondisi sweep', { enabled: autoResendSettings.enabled, folderPath: autoResendSettings.folderPath, kondisiTerpenuhi: !!(autoResendSettings.enabled && autoResendSettings.folderPath) });
+  if (autoResendSettings.enabled && autoResendSettings.folderPath) {
+    window.api.logResendDebug?.('[autoResendToggle] AKAN memanggil sweepResendBacklog SEKARANG', { tipeFungsi: typeof sweepResendBacklog });
+    await sweepResendBacklog(); // baru dinyalakan -> langsung sapu backlog "Kirim Ulang" yang sudah ada
+    window.api.logResendDebug?.('[autoResendToggle] sweepResendBacklog sudah SELESAI dipanggil', {});
+  } else {
+    window.api.logResendDebug?.('[autoResendToggle] sweepResendBacklog TIDAK dipanggil', { enabled: autoResendSettings.enabled, folderPath: autoResendSettings.folderPath });
+  }
+  } catch (err) {
+    window.api.logResendDebug?.('[autoResendToggle] EXCEPTION di listener', { message: String(err.message || err), stack: String(err.stack || '') });
+    showStyledAlert('Toggle error', `Ada error: ${String(err.message || err)}`);
+  }
+});
+
+document.getElementById('autoResendFolderBtn')?.addEventListener('click', async () => {
+  const folder = await window.api.pickFolder();
+  if (!folder) return;
+  autoResendSettings.folderPath = folder;
+  renderAutoResendFolderLabel();
+  window.api.saveAutoResendSettings(autoResendSettings);
+});
+
+loadAutoResendSettingsUI().then(async () => {
+  // Fitur sudah aktif dari sesi sebelumnya (bukan baru dinyalakan barusan) ->
+  // begitu app dibuka lagi, sapu juga backlog "Kirim Ulang" yang mungkin
+  // sempat menumpuk waktu app tertutup, jangan cuma nunggu foto laku baru.
+  if (autoResendSettings.enabled && autoResendSettings.folderPath) {
+    await sweepResendBacklog();
+  }
+});
+
+// Dipanggil dari checkNewSales() untuk tiap gelombang foto yang baru laku.
+// Mengembalikan array item yang TIDAK berhasil dikirim otomatis (baik
+// karena fiturnya mati, file tidak ketemu, atau isinya tidak cocok) --
+// item-item itu yang lanjut masuk ke notifItems seperti biasa, supaya
+// tetap bisa ditangani manual di halaman "Kirim Ulang".
+async function autoResendFreshSales(token, freshDisplayItems, rawSaleItems) {
+  if (!autoResendSettings.enabled || !autoResendSettings.folderPath) return freshDisplayItems;
+
+  const matchInput = rawSaleItems.map((it) => ({ content_id: it.content_id, title: it.title, url: it.url }));
+  let matchResults;
+  try {
+    const matchRes = await window.api.fotoyuMatchFilesInFolder(autoResendSettings.folderPath, matchInput);
+    if (!matchRes.ok) return freshDisplayItems;
+    matchResults = matchRes.results; // BUG lama: matchRes itu {ok, results}, bukan array langsung
+  } catch (e) {
+    return freshDisplayItems; // gagal cek folder - biarkan semua masuk notifikasi manual
+  }
+
+  const unresolved = [];
+  for (let i = 0; i < rawSaleItems.length; i++) {
+    const rawItem = rawSaleItems[i];
+    const displayItem = freshDisplayItems[i];
+    const match = matchResults.find((m) => m.content_id === rawItem.content_id);
+    const isSendable = match && match.filePath && (match.status === 'matched' || match.status === 'matched_unverified' || match.status === 'renamed_match');
+
+    if (!isSendable) {
+      unresolved.push(displayItem);
+      continue;
+    }
+
+    try {
+      const sendRes = await window.api.fotoyuResendPhoto(token, rawItem, { localFilePath: match.filePath, allowLowResFallback: false });
+      if (!sendRes.ok) unresolved.push(displayItem); // gagal kirim (mis. jaringan) - tetap kasih kesempatan manual
+    } catch (e) {
+      unresolved.push(displayItem);
+    }
+  }
+  return unresolved;
+}
+
+// Dipanggil dari 2 tempat: (1) begitu toggle Foto Terjual Otomatis baru
+// dinyalakan, (2) begitu app dibuka dan fiturnya SUDAH aktif dari sesi
+// sebelumnya. Menyapu resendItems yang SUDAH ADA di halaman "Kirim Ulang"
+// (bukan cuma foto laku baru ke depannya) -- supaya backlog yang sempat
+// laku SEBELUM toggle dinyalakan (atau waktu app tertutup) ikut kekirim
+// otomatis juga, tidak nyangkut nunggu diklik manual selamanya.
+async function sweepResendBacklog() {
+  try {
+  window.api.logResendDebug?.('[sweepResendBacklog] MULAI dipanggil', {});
+  // Kalau ini dipanggil pas app BARU dibuka (bukan dari klik toggle
+  // manual), ada kemungkinan race condition: fungsi ini jalan SEBELUM
+  // token akun aktif sempat terisi ke field-nya (applyActiveAccountToFields
+  // belum selesai). Tunggu sampai 10 detik (cek tiap 500ms) sebelum
+  // benar-benar menyerah -- sebelumnya langsung return diam-diam kalau
+  // token masih kosong sedikit saja, itu penyebab sweep startup sering
+  // tidak jalan sama sekali tanpa tanda apapun.
+  let token = document.getElementById('apiToken')?.value || '';
+  let waited = 0;
+  while (!token && waited < 10000) {
+    await new Promise((r) => setTimeout(r, 500));
+    waited += 500;
+    token = document.getElementById('apiToken')?.value || '';
+  }
+  if (!token) {
+    window.api.logResendDebug?.('[sweepResendBacklog] BERHENTI: token tetap kosong setelah tunggu 10 detik', {});
+    showStyledAlert('Sapu backlog dibatalkan', 'Token akun tidak ditemukan setelah menunggu 10 detik. Coba buka halaman Kirim Ulang dulu secara manual, baru nyalakan togglenya.');
+    return;
+  }
+  window.api.logResendDebug?.('[sweepResendBacklog] token OK, lanjut loadResendList', { tokenLength: token.length });
+
+  // Pastikan resendItems yang disapu adalah yang terbaru dari server, bukan
+  // sisa render lama (kalau halaman Kirim Ulang belum pernah dibuka sejak
+  // app start, resendItems masih kosong).
+  await loadResendList();
+  const totalBacklog = resendItems.length;
+  window.api.logResendDebug?.('[sweepResendBacklog] loadResendList selesai', { totalBacklog });
+  if (totalBacklog === 0) {
+    showStyledAlert('Sapu backlog', 'Tidak ada foto yang menumpuk di Kirim Ulang saat ini.');
+    return;
+  }
+  if (!autoResendSettings.folderPath) {
+    window.api.logResendDebug?.('[sweepResendBacklog] BERHENTI: folderPath kosong', { autoResendSettings });
+    showStyledAlert('Sapu backlog dibatalkan', 'Folder arsip belum diatur.');
+    return;
+  }
+
+  const matchInput = resendItems.map((it) => ({ content_id: it.content_id, title: it.title, url: it.url }));
+  window.api.logResendDebug?.('[sweepResendBacklog] mulai fotoyuMatchFilesInFolder', { folderPath: autoResendSettings.folderPath, jumlahItem: matchInput.length });
+  let matchResults;
+  try {
+    const matchRes = await window.api.fotoyuMatchFilesInFolder(autoResendSettings.folderPath, matchInput);
+    window.api.logResendDebug?.('[sweepResendBacklog] hasil fotoyuMatchFilesInFolder', { ok: matchRes.ok, error: matchRes.error, jumlahHasil: matchRes.results ? matchRes.results.length : null });
+    if (!matchRes.ok) {
+      showStyledAlert('Sapu backlog gagal', `Tidak bisa membaca folder arsip: ${matchRes.error || 'tidak diketahui'}`);
+      return;
+    }
+    matchResults = matchRes.results; // BUG lama: matchRes itu {ok, results}, bukan array langsung
+  } catch (e) {
+    window.api.logResendDebug?.('[sweepResendBacklog] EXCEPTION saat fotoyuMatchFilesInFolder', { message: String(e.message || e) });
+    showStyledAlert('Sapu backlog gagal', `Error: ${String(e.message || e)}`);
+    return; // gagal cek folder - biarkan backlog seperti biasa, tidak perlu ganggu user dengan error
+  }
+
+  let sentCount = 0;
+  const stillUnresolved = [];
+  for (const item of resendItems) {
+    const match = matchResults.find((m) => m.content_id === item.content_id);
+    const isSendable = match && match.filePath && (match.status === 'matched' || match.status === 'matched_unverified' || match.status === 'renamed_match');
+
+    if (!isSendable) {
+      stillUnresolved.push(item);
+      continue;
+    }
+
+    try {
+      const sendRes = await window.api.fotoyuResendPhoto(token, item, { localFilePath: match.filePath, allowLowResFallback: false });
+      if (sendRes.ok) sentCount += 1;
+      else stillUnresolved.push(item);
+    } catch (e) {
+      stillUnresolved.push(item);
+    }
+  }
+
+  window.api.logResendDebug?.('[sweepResendBacklog] SELESAI', { sentCount, totalBacklog, sisaMenumpuk: stillUnresolved.length });
+  resendItems = stillUnresolved;
+  renderResendList();
+
+  // Ringkasan hasil selalu ditampilkan (bukan cuma pas gagal) -- supaya
+  // kelihatan JELAS foto terkirim otomatis, dan kalau ada yang masih
+  // menumpuk, kenapa (nama file tidak ketemu di folder / isi beda).
+  showStyledAlert(
+    'Kirim Ulang Hi-res Berhasil',
+    `${sentCount} dari ${totalBacklog} foto berhasil dikirim otomatis.${stillUnresolved.length > 0 ? `\n${stillUnresolved.length} foto masih menumpuk (file tidak ketemu/beda isi di folder arsip).` : ''}`
+  );
+  } catch (e) {
+    // Error apapun yang belum ketahuan/ke-cover di atas -- tampilkan
+    // juga, jangan sampai gagal diam-diam tanpa jejak seperti sebelumnya.
+    window.api.logResendDebug?.('[sweepResendBacklog] ERROR tidak tertangkap', { message: String(e.message || e), stack: String(e.stack || '') });
+    showStyledAlert('Sapu backlog error', `Ada error yang belum ketahuan: ${String(e.message || e)}`);
+  }
+}
+
+// "Perbaiki Foto yang Sudah Terkirim" -- beda dari sweepResendBacklog
+// (yang cuma sapu foto berstatus "Kirim Ulang" / belum pernah terkirim),
+// ini scan SEMUA foto TERJUAL (filter=sold, apapun statusnya sekarang,
+// termasuk yang sudah confirmed "Terjual" biasa) -- lalu cocokkan ke
+// folder arsip dan kirim ulang PAKSA (menimpa file yang sudah ada di
+// FotoYu). Dibuat khusus buat kasus: foto sudah terlanjur terkirim tapi
+// hasilnya bermasalah (misal distorsi, dari bug versi lama Picdrop),
+// jadi butuh cara kirim ulang walau statusnya sudah tidak "pending" lagi.
+document.getElementById('forceResendAllBtn')?.addEventListener('click', async () => {
+  const token = document.getElementById('apiToken')?.value || '';
+  if (!token) {
+    showStyledAlert('Perbaiki foto gagal', 'Token akun tidak ditemukan. Buka halaman lain dulu (misal Kirim Ulang) supaya akun aktif ter-load, baru coba lagi.');
+    return;
+  }
+  if (!autoResendSettings.folderPath) {
+    showStyledAlert('Perbaiki foto gagal', 'Folder arsip belum diatur. Pilih folder dulu di atas.');
+    return;
+  }
+
+  const btn = document.getElementById('forceResendAllBtn');
+  const originalText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Mengambil semua foto terjual…';
+
+  const soldItems = await fetchAllSoldItemsForAccountFull(token);
+  btn.textContent = `Mencocokkan ${soldItems.length} foto dengan folder arsip…`;
+
+  const matchInput = soldItems.map((it) => ({ content_id: it.content_id, title: it.title, url: it.url }));
+  let matchResults;
+  try {
+    const matchRes = await window.api.fotoyuMatchFilesInFolder(autoResendSettings.folderPath, matchInput);
+    if (!matchRes.ok) {
+      btn.disabled = false;
+      btn.textContent = originalText;
+      showStyledAlert('Perbaiki foto gagal', `Tidak bisa membaca folder arsip: ${matchRes.error || 'tidak diketahui'}`);
+      return;
+    }
+    matchResults = matchRes.results;
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = originalText;
+    showStyledAlert('Perbaiki foto gagal', `Error: ${String(e.message || e)}`);
+    return;
+  }
+
+  const toResend = soldItems.filter((item) => {
+    const match = matchResults.find((m) => m.content_id === item.content_id);
+    return match && match.filePath && (match.status === 'matched' || match.status === 'matched_unverified' || match.status === 'renamed_match');
+  });
+
+  let sentCount = 0;
+  let failCount = 0;
+  for (let i = 0; i < toResend.length; i++) {
+    const item = toResend[i];
+    const match = matchResults.find((m) => m.content_id === item.content_id);
+    btn.textContent = `Mengirim ulang… (${i + 1}/${toResend.length})`;
+    try {
+      const sendRes = await window.api.fotoyuResendPhoto(token, item, { localFilePath: match.filePath, allowLowResFallback: false });
+      if (sendRes.ok) sentCount += 1; else failCount += 1;
+    } catch (e) {
+      failCount += 1;
+    }
+  }
+
+  btn.disabled = false;
+  btn.textContent = originalText;
+
+  showStyledAlert(
+    'Perbaiki Foto Selesai',
+    `${sentCount} dari ${toResend.length} foto (yang ketemu file-nya di folder arsip) berhasil dikirim ulang.${failCount > 0 ? `\n${failCount} gagal terkirim.` : ''}\n\n${soldItems.length - toResend.length} foto lain tidak ketemu file-nya di folder arsip, dilewati.`
+  );
+});
+
+// Lightbox untuk grid foto Multi-Akun (tingkat 3) -- perbesar + navigasi
+// kiri/kanan (klik tombol, atau panah keyboard) di antara semua foto
+// dalam grup yang sedang dilihat.
+let multiAccountLightboxItems = [];
+let multiAccountLightboxIndex = 0;
+
+function openMultiAccountPhotoLightbox(items, index) {
+  multiAccountLightboxItems = items;
+  multiAccountLightboxIndex = index;
+
+  let lightbox = document.getElementById('multiAccountPhotoLightbox');
+  if (!lightbox) {
+    lightbox = document.createElement('div');
+    lightbox.id = 'multiAccountPhotoLightbox';
+    lightbox.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.92); z-index:1002; display:flex; align-items:center; justify-content:center;';
+    document.body.appendChild(lightbox);
+    lightbox.addEventListener('click', (e) => {
+      if (e.target === lightbox) closeMultiAccountPhotoLightbox();
+    });
+  }
+  lightbox.style.display = 'flex';
+  renderMultiAccountLightboxContent();
+}
+
+function closeMultiAccountPhotoLightbox() {
+  const lightbox = document.getElementById('multiAccountPhotoLightbox');
+  if (lightbox) lightbox.style.display = 'none';
+}
+
+function renderMultiAccountLightboxContent() {
+  const lightbox = document.getElementById('multiAccountPhotoLightbox');
+  if (!lightbox) return;
+  const item = multiAccountLightboxItems[multiAccountLightboxIndex];
+  if (!item) return;
+
+  const hasPrev = multiAccountLightboxIndex > 0;
+  const hasNext = multiAccountLightboxIndex < multiAccountLightboxItems.length - 1;
+  const navBtnStyle = 'position:absolute; top:50%; transform:translateY(-50%); background:rgba(255,255,255,0.12); border:none; color:#fff; font-size:28px; width:52px; height:52px; border-radius:50%; cursor:pointer; display:flex; align-items:center; justify-content:center;';
+
+  lightbox.innerHTML = `
+    <button id="multiAccountLightboxClose" style="position:fixed; top:20px; right:24px; background:none; border:none; color:#fff; font-size:28px; cursor:pointer; line-height:1;">✕</button>
+    <div style="position:fixed; top:20px; left:24px; color:#fff; font-size:13px; opacity:.8;">${multiAccountLightboxIndex + 1} / ${multiAccountLightboxItems.length}</div>
+    ${hasPrev ? `<button id="multiAccountLightboxPrev" style="${navBtnStyle} left:20px;">‹</button>` : ''}
+    <img src="${item.url || ''}" style="max-width:85%; max-height:85%; object-fit:contain; border-radius:8px;" alt="" />
+    ${hasNext ? `<button id="multiAccountLightboxNext" style="${navBtnStyle} right:20px;">›</button>` : ''}
+  `;
+
+  document.getElementById('multiAccountLightboxClose').addEventListener('click', (e) => { e.stopPropagation(); closeMultiAccountPhotoLightbox(); });
+  document.getElementById('multiAccountLightboxPrev')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (multiAccountLightboxIndex > 0) { multiAccountLightboxIndex -= 1; renderMultiAccountLightboxContent(); }
+  });
+  document.getElementById('multiAccountLightboxNext')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (multiAccountLightboxIndex < multiAccountLightboxItems.length - 1) { multiAccountLightboxIndex += 1; renderMultiAccountLightboxContent(); }
+  });
+}
+
+document.addEventListener('keydown', (e) => {
+  const lightbox = document.getElementById('multiAccountPhotoLightbox');
+  if (!lightbox || lightbox.style.display !== 'flex') return;
+  if (e.key === 'Escape') closeMultiAccountPhotoLightbox();
+  if (e.key === 'ArrowLeft' && multiAccountLightboxIndex > 0) { multiAccountLightboxIndex -= 1; renderMultiAccountLightboxContent(); }
+  if (e.key === 'ArrowRight' && multiAccountLightboxIndex < multiAccountLightboxItems.length - 1) { multiAccountLightboxIndex += 1; renderMultiAccountLightboxContent(); }
+});

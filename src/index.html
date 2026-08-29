@@ -96,6 +96,7 @@
         <button class="nav-item" data-page="resend"><span class="nav-icon">📤</span><span data-i18n="nav_resend">Kirim Ulang</span><span id="resendNavBadge" style="display:none;background:#ef4444;color:#fff;border-radius:10px;padding:1px 7px;font-size:11px;margin-left:6px;">0</span></button>
         <button class="nav-item" data-page="tree"><span class="nav-icon">🌳</span><span data-i18n="nav_tree">Analisa Event</span></button>
         <button class="nav-item" data-page="analytics"><span class="nav-icon">📈</span><span data-i18n="nav_analytics">Analisis Akun</span></button>
+        <button class="nav-item" data-page="multiaccount"><span class="nav-icon">🗂️</span><span data-i18n="nav_multiaccount">Multi-Akun</span></button>
         <button class="nav-item" data-page="accounts"><span class="nav-icon">👤</span><span data-i18n="nav_accounts">Accounts</span></button>
         <div class="nav-group-label">Sistem</div>
         <button class="nav-item" data-page="settings"><span class="nav-icon">⚙️</span><span data-i18n="nav_settings">Settings</span></button>
@@ -632,6 +633,19 @@
         </div>
       </section>
 
+      <!-- MULTI-AKUN -->
+      <section id="page-multiaccount" class="page">
+        <header class="page-header">
+          <h1 data-i18n="title_multiaccount">Multi-Akun</h1>
+          <button class="btn btn-primary" id="multiAccountRefreshBtn">🔄 Muat Ulang Semua</button>
+        </header>
+        <p class="hint-text" style="margin-bottom:16px;">Ringkasan semua akun yang tersimpan di app ini — total foto, foto terjual, dan saldo aktif masing-masing, tanpa perlu ganti akun aktif satu-satu.</p>
+        <div id="multiAccountGrid" class="multi-account-grid">
+          <div class="hint-text" style="padding:16px 0;">Memuat…</div>
+        </div>
+        <div id="multiAccountEventListInline" style="margin-top:16px;"></div>
+      </section>
+
       <!-- ACCOUNTS -->
       <section id="page-accounts" class="page">
         <header class="page-header">
@@ -688,6 +702,30 @@
           <p class="hint-text" style="margin-top:6px;">
             Matikan ini kalau komputer kamu tidak punya GPU dan proses "Kirim Hires" terasa lambat — hasilnya kurang tajam, tapi jauh lebih cepat.
           </p>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title-row">
+            <div class="panel-title">Foto Terjual Otomatis</div>
+          </div>
+          <p class="hint-text" style="margin-bottom:12px;">
+            Foto laku otomatis dikirim hi-res kalau filenya ketemu di folder ini. Kalau tidak ketemu, tetap muncul di notifikasi untuk dikirim manual.
+          </p>
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer; margin-bottom:12px;">
+            <input type="checkbox" id="autoResendEnabledToggle" />
+            Aktifkan Foto Terjual Otomatis
+          </label>
+          <div class="field-row" style="align-items:center;">
+            <div class="field grow">
+              <label>FOLDER ARSIP</label>
+              <div id="autoResendFolderLabel" class="hint-text" style="padding:8px 0;">Belum dipilih</div>
+            </div>
+            <button class="btn btn-outline btn-sm" id="autoResendFolderBtn" style="align-self:flex-end;">📁 Pilih Folder</button>
+          </div>
+          <div style="margin-top:14px; padding-top:14px; border-top:1px solid var(--border);">
+            <p class="hint-text" style="margin-bottom:10px;">Kalau ada foto yang SUDAH terkirim tapi hasilnya bermasalah (misal distorsi, dari bug versi sebelumnya) — ini scan ulang semua foto terjual akun ini (bukan cuma yang masih "Kirim Ulang"), cocokkan ke folder arsip, lalu kirim ulang PAKSA (menimpa yang sudah ada).</p>
+            <button class="btn btn-outline btn-sm" id="forceResendAllBtn">🔧 Perbaiki Foto yang Sudah Terkirim (Kirim Ulang Paksa)</button>
+          </div>
         </div>
 
         <div class="panel">

@@ -100,11 +100,6 @@ contextBridge.exposeInMainWorld('api', {
   loadAiUpscaleEnabled: () => ipcRenderer.invoke('load-ai-upscale-enabled'),
   saveAiUpscaleEnabled: (enabled) => ipcRenderer.invoke('save-ai-upscale-enabled', enabled),
 
-  // --- Jadwal Genap / scheduled upload -- also missing entirely ---
-  saveScheduledUpload: (data) => ipcRenderer.invoke('save-scheduled-upload', data),
-  loadScheduledUpload: () => ipcRenderer.invoke('load-scheduled-upload'),
-  clearScheduledUpload: () => ipcRenderer.invoke('clear-scheduled-upload'),
-
   // --- Launch at startup -- NOTE: renderer.js calls these, but main.js has
   // NO matching ipcMain.handle('get-launch-at-startup'/'set-launch-at-startup')
   // in this build. Adding the bridge here alone is not enough to make the
@@ -115,4 +110,12 @@ contextBridge.exposeInMainWorld('api', {
   // error until main.js is updated separately.
   getLaunchAtStartup: () => ipcRenderer.invoke('get-launch-at-startup'),
   setLaunchAtStartup: (enabled) => ipcRenderer.invoke('set-launch-at-startup', enabled),
+
+  // --- Multi-Akun: satuan vs paket ---
+  fotoyuTransactionDetails: (paymentInvoice, token) => ipcRenderer.invoke('fotoyu-transaction-details', { paymentInvoice, token }),
+  saveMultiAccountScan: (username, eventGroups, eventLatestDate) => ipcRenderer.invoke('save-multi-account-scan', { username, eventGroups, eventLatestDate }),
+  loadMultiAccountScan: (username) => ipcRenderer.invoke('load-multi-account-scan', username),
+  logResendDebug: (label, data) => ipcRenderer.invoke('log-resend-debug', { label, data }),
+  saveAutoResendSettings: (settings) => ipcRenderer.invoke('save-auto-resend-settings', settings),
+  loadAutoResendSettings: () => ipcRenderer.invoke('load-auto-resend-settings'),
 });
