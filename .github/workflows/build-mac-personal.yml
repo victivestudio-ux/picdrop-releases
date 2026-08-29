@@ -1,0 +1,43 @@
+name: Build macOS (PERSONAL branch only, build-only)
+
+# PENTING: workflow ini SENGAJA dibatasi cuma boleh jalan di branch
+# "personal-build" -- kalau entah bagaimana workflow ini terpicu dari
+# branch lain (misal main, yang isinya source code CUSTOMER), job
+# langsung dibatalkan tanpa build apapun. Ini lapisan pengaman supaya
+# tidak mungkin salah build source code yang salah.
+#
+# Build-only: TIDAK publish/upload ke GitHub Releases mana pun -- hasil
+# cuma disimpan sebagai "Artifact" di halaman run ini, didownload manual.
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  build-mac:
+    runs-on: macos-latest
+    if: github.ref == 'refs/heads/personal-build'
+    steps:
+      - name: Checkout kode (branch personal-build)
+        uses: actions/checkout@v4
+        with:
+          ref: personal-build
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build (TANPA publish)
+        run: npx electron-builder --mac --publish never
+
+      - name: Upload hasil build sebagai artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: picdrop-personal-mac-build
+          path: |
+            dist/*.dmg
+            dist/*.zip
+          retention-days: 14
