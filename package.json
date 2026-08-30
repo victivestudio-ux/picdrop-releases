@@ -23,7 +23,7 @@
   },
   "build": {
     "appId": "com.picdrop.uploadassistant",
-    "productName": "Picdrop Upload Assistant (Personal)",
+    "productName": "Picdrop Upload Assistant",
     "asarUnpack": [
       "node_modules/ffprobe-static/**",
       "node_modules/ffmpeg-static/**",
