@@ -136,11 +136,16 @@ function setupAutoUpdater() {
     const sizeMb = info.files && info.files[0] && info.files[0].size
       ? Math.round(info.files[0].size / (1024 * 1024))
       : null;
-    mainWindow.webContents.send('update-downloaded', {
-      version: info.version,
-      notes,
-      sizeMb,
-    });
+    // Broadcast ke SEMUA jendela yang terbuka (bukan cuma mainWindow) — ini
+    // notifikasi level-app (versi baru siap diinstall), relevan buat jendela
+    // manapun yang sedang dibuka user, bukan spesifik ke satu sesi/window.
+    for (const win of BrowserWindow.getAllWindows()) {
+      win.webContents.send('update-downloaded', {
+        version: info.version,
+        notes,
+        sizeMb,
+      });
+    }
   });
 
   ipcMain.on('update-user-choice', (event, choice) => {
@@ -164,7 +169,7 @@ function setupAutoUpdater() {
 }
 
 function createWindow() {
-  mainWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 1024,
@@ -179,7 +184,28 @@ function createWindow() {
     },
   });
 
-  mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
+  win.loadFile(path.join(__dirname, 'src', 'index.html'));
+
+  // Capture the webContents id NOW, while the window is still alive —
+  // by the time the 'closed' event below fires, win.webContents has
+  // already been destroyed by Electron, so reading win.webContents.id
+  // INSIDE that handler throws "Object has been destroyed". Capturing it
+  // here (in a closure variable) sidesteps that entirely.
+  const winId = win.webContents.id;
+
+  // Clean up this window's session state (upload, tethering, tree-scan)
+  // once it's closed, so these Maps don't accumulate stale entries across
+  // repeated "Buka Jendela Baru" use over a long-running app session.
+  win.on('closed', () => {
+    uploadSessions.delete(winId);
+    treeScanSessions.delete(winId);
+    const tethering = tetheringSessions.get(winId);
+    if (tethering) {
+      tethering.watcher.close();
+      tetheringSessions.delete(winId);
+    }
+    extraWindows.delete(win);
+  });
 
   // Anti-screenshot / anti screen-recording: excludes this window from
   // screen captures (Snipping Tool, OBS, Zoom/Meet screen share, etc).
@@ -193,8 +219,36 @@ function createWindow() {
   // flagging the app as malware — this API pattern (hiding window content
   // from screen capture) resembles behavior seen in real malware, and is
   // being removed to test whether it reduces false-positive flags.
-  // mainWindow.setContentProtection(true);
+  // win.setContentProtection(true);
+
+  return win;
 }
+
+// Buka jendela Picdrop kedua (independen) — supaya user bisa upload 2 folder
+// sekaligus secara paralel. Setiap jendela adalah instance app penuh dengan
+// state-nya sendiri untuk SEMUA fitur berikut (lihat Map-Map di atas/bawah):
+// upload (uploadSessions), Tethering (tetheringSessions), Tree-scan
+// (treeScanSessions). Fitur lain yang tidak punya state persisten selama
+// prosesnya (Analisa Event progress, Kirim-Ulang-massal progress) juga
+// sudah diarahkan ke jendela yang benar via event.sender.send, bukan
+// mainWindow.webContents.send. Popup auto-update (info level-app, bukan
+// per-sesi) sengaja di-broadcast ke SEMUA jendela sekaligus.
+//
+// Dibatasi maksimal 2 jendela TAMBAHAN (di luar jendela utama) — jadi total
+// maksimal 3 jendela sekaligus. Ini murni batas praktis (jaga beban
+// CPU/RAM kompresi+upload paralel tidak berlebihan di satu mesin), bukan
+// keterbatasan teknis — bisa dinaikkan kalau perlu.
+const MAX_EXTRA_WINDOWS = 2;
+const extraWindows = new Set();
+
+ipcMain.handle('open-new-window', async () => {
+  if (extraWindows.size >= MAX_EXTRA_WINDOWS) {
+    return { ok: false, error: `Sudah mencapai batas maksimal ${MAX_EXTRA_WINDOWS} jendela tambahan.` };
+  }
+  const win = createWindow();
+  extraWindows.add(win);
+  return { ok: true };
+});
 
 app.whenReady().then(() => {
   // Wajib untuk notifikasi desktop Windows tampil dengan nama+ikon
@@ -204,10 +258,10 @@ app.whenReady().then(() => {
   // tentu siap di semua platform.
   app.setAppUserModelId('com.picdrop.uploadassistant');
   resetAutoResendEnabledOnStartup(); // toggle "Foto Terjual Otomatis" selalu mati lagi tiap app baru dibuka
-  createWindow();
+  mainWindow = createWindow(); // first window — other single-window features (auto-update popup, tethering, dst) still target this one specifically
   setupAutoUpdater();
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createWindow();
   });
 });
 
@@ -360,8 +414,13 @@ ipcMain.handle('list-files', async (event, { folderPath, mode, limit = Infinity,
 // batch (see 'start-upload' below). This handler only detects and
 // reports files; it deliberately does not touch compressFile/upload
 // logic at all, to avoid any risk to the already-working manual flow.
-let activeFolderWatcher = null;
-let watchPendingPaths = new Set(); // paths currently being size-stability-checked
+// Per-window Tethering watcher — sebelumnya `activeFolderWatcher` dan
+// `watchPendingPaths` adalah variable global tunggal, artinya cuma SATU
+// folder yang bisa di-tether app-wide, dan jendela kedua yang mulai
+// tethering folder lain akan menutup/mengganti punya jendela pertama tanpa
+// sadar. Sekarang di-Map per event.sender.id, sama seperti uploadSessions —
+// tiap jendela bisa tethering folder BERBEDA secara bersamaan.
+const tetheringSessions = new Map(); // senderId -> { watcher, pendingPaths }
 
 function extensionsForMode(mode) {
   if (mode === 'video') return VIDEO_EXTENSIONS;
@@ -400,45 +459,49 @@ async function waitUntilFileStable(filePath, { intervalMs = 500, stableChecks = 
 }
 
 ipcMain.handle('start-watch-folder', async (event, { folderPath, mode, recursive = false }) => {
-  if (activeFolderWatcher) {
-    activeFolderWatcher.close();
-    activeFolderWatcher = null;
+  const senderId = event.sender.id;
+  const existing = tetheringSessions.get(senderId);
+  if (existing) {
+    existing.watcher.close();
+    tetheringSessions.delete(senderId);
   }
-  watchPendingPaths = new Set();
+  const pendingPaths = new Set();
   const exts = extensionsForMode(mode);
 
-  activeFolderWatcher = fs.watch(folderPath, { recursive: !!recursive }, (eventType, filename) => {
+  const watcher = fs.watch(folderPath, { recursive: !!recursive }, (eventType, filename) => {
     if (!filename) return;
     const ext = path.extname(filename).toLowerCase();
     if (!exts.has(ext)) return;
 
     const fullPath = path.join(folderPath, filename);
-    if (watchPendingPaths.has(fullPath)) return;
+    if (pendingPaths.has(fullPath)) return;
     if (!fs.existsSync(fullPath)) return; // this event was a deletion, not a creation
 
-    watchPendingPaths.add(fullPath);
+    pendingPaths.add(fullPath);
     (async () => {
       const stable = await waitUntilFileStable(fullPath);
-      watchPendingPaths.delete(fullPath);
+      pendingPaths.delete(fullPath);
       if (!stable) return;
       try {
         const stat = fs.statSync(fullPath);
-        mainWindow.webContents.send('watch-new-file', {
+        event.sender.send('watch-new-file', {
           path: fullPath, name: filename, size: stat.size, mtime: stat.mtimeMs,
         });
       } catch (e) { /* file disappeared before we could stat it — skip it */ }
     })();
   });
 
+  tetheringSessions.set(senderId, { watcher, pendingPaths });
   return { ok: true };
 });
 
-ipcMain.handle('stop-watch-folder', async () => {
-  if (activeFolderWatcher) {
-    activeFolderWatcher.close();
-    activeFolderWatcher = null;
+ipcMain.handle('stop-watch-folder', async (event) => {
+  const senderId = event.sender.id;
+  const existing = tetheringSessions.get(senderId);
+  if (existing) {
+    existing.watcher.close();
+    tetheringSessions.delete(senderId);
   }
-  watchPendingPaths = new Set();
   return { ok: true };
 });
 
@@ -495,6 +558,16 @@ ipcMain.handle('system-stats', async () => {
 // first thing to check (it likely needs e.g. a count or content_type field).
 
 const FOTOYU_API_BASE = 'https://api.fotoyu.com';
+
+// Dipakai oleh handler-handler chat massal (buyers/rooms/messages) supaya
+// request tidak menggantung tanpa batas kalau server tidak merespons —
+// tanpa ini, UI bisa terlihat "macet" selamanya (dialami 2026-08-30) tanpa
+// pesan error apa pun.
+function fetchWithTimeout(url, options = {}, timeoutMs = 20000) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timeoutId));
+}
 // Google Apps Script Web App — best-effort remote log of license
 // activations (key, machineId, computerName, timestamp) into the
 // "Claims" sheet, purely for the seller's own records/support lookup.
@@ -1091,7 +1164,7 @@ ipcMain.handle('fotoyu-top-events-by-sales', async (event, { token, samplePages 
         if (!name) return;
         eventCounts.set(name, (eventCounts.get(name) || 0) + 1);
       });
-      mainWindow.webContents.send('top-events-progress', { checked: Math.min(i + DETAIL_CONCURRENCY, soldItems.length), total: soldItems.length });
+      event.sender.send('top-events-progress', { checked: Math.min(i + DETAIL_CONCURRENCY, soldItems.length), total: soldItems.length });
     }
 
     const events = Array.from(eventCounts.entries())
@@ -1336,6 +1409,134 @@ ipcMain.handle('fotoyu-get-fee', async (event, { price, tagId, token }) => {
   }
 });
 
+ipcMain.handle('fotoyu-update-creations-bulk', async (event, { contentIds, price, tagId, currencyId, token }) => {
+  console.log('[DEBUG] fotoyu-update-creations-bulk DIPANGGIL, jumlah foto:', contentIds ? contentIds.length : 0, 'price:', price, 'tagId:', tagId);
+  token = String(token || '').trim();
+  if (!Array.isArray(contentIds) || contentIds.length === 0) {
+    return { ok: false, error: 'Tidak ada foto yang dipilih.' };
+  }
+  const body = {
+    content_ids: contentIds,
+    content_type: '',
+    currency_id: currencyId || '',
+    is_selected_all: false,
+  };
+  if (price !== undefined && price !== null && price !== '') {
+    const p = parseInt(price, 10);
+    if (!Number.isNaN(p)) body.price = p;
+  }
+  if (tagId) body.tags = [tagId];
+
+  try {
+    // Batch besar (puluhan foto sekaligus, apalagi kalau ikut pindah
+    // FotoTree) bisa lama diproses di sisi server FotoYu. Timeout 60 detik
+    // supaya request tidak menggantung tanpa batas dan UI tahu kapan harus
+    // berhenti menunggu dan kasih tahu penggunanya, alih-alih diam saja.
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 60000);
+    let res;
+    try {
+      console.log('[DEBUG] mulai fetch ke gs/v1/creations/groups...');
+      res = await fetch(`${FOTOYU_API_BASE}/gs/v1/creations/groups`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      console.log('[DEBUG] fetch SELESAI, status:', res.status);
+    } finally {
+      clearTimeout(timeoutId);
+    }
+    const text = await res.text();
+    let json;
+    try { json = JSON.parse(text); } catch (e) { json = { raw: text }; }
+    if (!res.ok) return { ok: false, error: `Gagal update konten (${res.status}): ${json.message || text.slice(0, 200)}` };
+    return { ok: true };
+  } catch (e) {
+    console.log('[DEBUG] MASUK CATCH, error name:', e.name, 'message:', e.message);
+    if (e.name === 'AbortError') {
+      return { ok: false, error: `Server FotoYu belum merespons setelah 60 detik untuk ${contentIds.length} foto. Perubahan mungkin tetap tersimpan di sisi mereka — cek langsung di FotoYu web sebelum mencoba lagi supaya tidak dobel proses.` };
+    }
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+// Chat Massal ke Pembeli (Analisis Akun, grup Terjual) — 3 endpoint FotoYu
+// yang di-reverse-engineer 2026-08-30 dari DevTools Network saat memakai
+// fitur chat/pesan mereka secara manual. Penting: FotoYu HANYA mengizinkan
+// penjual memulai chat duluan ke Yuser yang SUDAH MEMBELI (bukan sekadar
+// terkonfirmasi RoboYu) — jadi fitur ini cuma berlaku untuk grup foto
+// dengan purchase_status "sold".
+ipcMain.handle('fotoyu-get-buyers', async (event, { contentId, token }) => {
+  token = String(token || '').trim();
+  try {
+    const url = `${FOTOYU_API_BASE}/payment/v1/buyers?content_id=${encodeURIComponent(contentId)}`;
+    const res = await fetchWithTimeout(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} }, 20000);
+    const text = await res.text();
+    let json;
+    try { json = JSON.parse(text); } catch (e) { json = { raw: text }; }
+    if (!res.ok) return { ok: false, error: `Gagal ambil data pembeli (${res.status}): ${json.message || text.slice(0, 200)}` };
+    const buyers = (json.result || []).map((b) => ({
+      username: b.collector_username,
+      nickname: b.collector_nickname,
+      memberId: b.collector_member_id,
+    }));
+    return { ok: true, buyers };
+  } catch (e) {
+    if (e.name === 'AbortError') return { ok: false, error: 'Timeout: server tidak merespons dalam 20 detik saat ambil data pembeli.' };
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+ipcMain.handle('fotoyu-get-or-create-room', async (event, { memberId, token }) => {
+  token = String(token || '').trim();
+  try {
+    const res = await fetchWithTimeout(`${FOTOYU_API_BASE}/gs/dm/v2/rooms`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ member_id: memberId, type: 'seller' }),
+    }, 20000);
+    const text = await res.text();
+    let json;
+    try { json = JSON.parse(text); } catch (e) { json = { raw: text }; }
+    if (!res.ok) return { ok: false, error: `Gagal buat room chat (${res.status}): ${json.message || text.slice(0, 200)}` };
+    const roomId = json.result && json.result.room_id;
+    if (!roomId) return { ok: false, error: 'Respons room_id kosong.' };
+    return { ok: true, roomId };
+  } catch (e) {
+    if (e.name === 'AbortError') return { ok: false, error: 'Timeout: server tidak merespons dalam 20 detik saat buat room chat.' };
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+ipcMain.handle('fotoyu-send-chat-message', async (event, { memberId, roomId, message, token }) => {
+  token = String(token || '').trim();
+  try {
+    const res = await fetchWithTimeout(`${FOTOYU_API_BASE}/gs/dm/v2/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ member_id: memberId, room_id: roomId, payload: { message }, type: 'chat' }),
+    }, 20000);
+    const text = await res.text();
+    let json;
+    try { json = JSON.parse(text); } catch (e) { json = { raw: text }; }
+    if (!res.ok) return { ok: false, error: `Gagal kirim pesan (${res.status}): ${json.message || text.slice(0, 200)}` };
+    return { ok: true };
+  } catch (e) {
+    if (e.name === 'AbortError') return { ok: false, error: 'Timeout: server tidak merespons dalam 20 detik saat kirim pesan.' };
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
 ipcMain.handle('fotoyu-tree-detail', async (event, { treeId, token }) => {
   try {
     const url = `${FOTOYU_API_BASE}/tree/v1/trees/detail?tree_id=${encodeURIComponent(treeId)}`;
@@ -1350,10 +1551,18 @@ ipcMain.handle('fotoyu-tree-detail', async (event, { treeId, token }) => {
   }
 });
 
-let treeScanCancelled = false;
+// Per-window tree-scan cancel flag — sama pola dengan uploadSessions,
+// supaya cancel scan di satu jendela tidak ikut membatalkan scan yang
+// sedang berjalan di jendela lain.
+const treeScanSessions = new Map(); // senderId -> { cancelled: boolean }
+function getTreeScanSession(senderId) {
+  let s = treeScanSessions.get(senderId);
+  if (!s) { s = { cancelled: false }; treeScanSessions.set(senderId, s); }
+  return s;
+}
 
-ipcMain.handle('fotoyu-tree-scan-cancel', async () => {
-  treeScanCancelled = true;
+ipcMain.handle('fotoyu-tree-scan-cancel', async (event) => {
+  getTreeScanSession(event.sender.id).cancelled = true;
   return { ok: true };
 });
 
@@ -1404,7 +1613,8 @@ ipcMain.handle('remove-tree-scan', async (event, treeId) => {
 });
 
 ipcMain.handle('fotoyu-tree-scan-sellers', async (event, { treeId, token, expectedTotal }) => {
-  treeScanCancelled = false;
+  const session = getTreeScanSession(event.sender.id);
+  session.cancelled = false;
   const LIMIT = 100;
   const PAGE_CONCURRENCY = 6;
   const sellerCounts = new Map(); // username -> { username, photo, count, status, photos: [] }
@@ -1415,7 +1625,7 @@ ipcMain.handle('fotoyu-tree-scan-sellers', async (event, { treeId, token, expect
   // We don't know the exact last page up front, so fetch in small batches
   // of concurrent pages and stop once a page comes back empty (or we've
   // clearly passed the expected total, or the user cancels).
-  while (keepGoing && !treeScanCancelled) {
+  while (keepGoing && !session.cancelled) {
     const batchPages = Array.from({ length: PAGE_CONCURRENCY }, (_, i) => pageNum + i);
     const results = await Promise.all(batchPages.map(async (p) => {
       try {
@@ -1449,9 +1659,9 @@ ipcMain.handle('fotoyu-tree-scan-sellers', async (event, { treeId, token, expect
       });
     });
 
-    mainWindow.webContents.send('tree-scan-progress', { fetched: fetchedCount, expectedTotal });
+    event.sender.send('tree-scan-progress', { fetched: fetchedCount, expectedTotal });
 
-    if (anyEmpty || treeScanCancelled) { keepGoing = false; break; }
+    if (anyEmpty || session.cancelled) { keepGoing = false; break; }
     pageNum += PAGE_CONCURRENCY;
     // Safety valve: stop if we've fetched well beyond the expected total
     // (in case expectedTotal is stale) to avoid an unbounded loop.
@@ -1462,7 +1672,7 @@ ipcMain.handle('fotoyu-tree-scan-sellers', async (event, { treeId, token, expect
   const total = sellers.reduce((sum, s) => sum + s.count, 0);
   sellers.forEach((s) => { s.percent = total > 0 ? (s.count / total) * 100 : 0; });
 
-  return { ok: true, sellers, total, cancelled: treeScanCancelled };
+  return { ok: true, sellers, total, cancelled: session.cancelled };
 });
 
 // FOUND via reverse-engineering a working third-party FotoYu uploader app
@@ -2428,7 +2638,7 @@ ipcMain.handle('fotoyu-resend-photos-bulk', async (event, { token, items, fileMa
     const localFilePath = fileMap && fileMap[items[i].content_id];
     const result = await resendSoldPhoto(token, items[i], { localFilePath, allowLowResFallback });
     results.push({ content_id: items[i].content_id, ...result });
-    mainWindow.webContents.send('resend-bulk-progress', {
+    event.sender.send('resend-bulk-progress', {
       done: i + 1, total: items.length, contentId: items[i].content_id, ok: result.ok, needsSource: result.needsSource, usedAi: result.usedAi, usedFallback: result.usedFallback, error: result.error,
     });
   }
@@ -2436,13 +2646,29 @@ ipcMain.handle('fotoyu-resend-photos-bulk', async (event, { token, items, fileMa
 });
 // ---- End FotoYu API integration ----
 
-let uploadCancelled = false;
-let uploadPaused = false;
+// ---- Per-window upload session state ----
+// Keyed by event.sender.id (a unique id Electron assigns to each window's
+// webContents) instead of a single global — this is what makes pause/cancel
+// and progress events genuinely independent between the main window and any
+// extra windows opened via "Buka Jendela Baru" (see openNewWindow below).
+// A single global boolean here would mean pausing ANY window pauses ALL of
+// them, and progress events would only ever reach whichever window happened
+// to be `mainWindow` — exactly the bug this replaces.
+const uploadSessions = new Map();
+function getUploadSession(senderId) {
+  let session = uploadSessions.get(senderId);
+  if (!session) {
+    session = { cancelled: false, paused: false };
+    uploadSessions.set(senderId, session);
+  }
+  return session;
+}
 
 ipcMain.handle('upload-control', async (event, action) => {
-  if (action === 'pause') uploadPaused = true;
-  if (action === 'resume') uploadPaused = false;
-  if (action === 'stop') uploadCancelled = true;
+  const session = getUploadSession(event.sender.id);
+  if (action === 'pause') session.paused = true;
+  if (action === 'resume') session.paused = false;
+  if (action === 'stop') session.cancelled = true;
   return { ok: true };
 });
 
@@ -2782,15 +3008,19 @@ async function getPhotoOriginalDate(filePath) {
 // Simple concurrency-limited pool runner: runs `worker(item)` for every item
 // in `items`, at most `limit` at a time, calling onEach(result, item) as
 // each one finishes (order not guaranteed).
-async function runPool(items, limit, worker, onEach) {
+// NOTE: currently unused/dead code (no call sites in this file as of this
+// refactor) — `session` param added for consistency with
+// runCompressUploadPipeline's per-window session state; defaults to an
+// always-active session so this stays inert if ever called without one.
+async function runPool(items, limit, worker, onEach, session = { cancelled: false, paused: false }) {
   let idx = 0;
   const n = Math.max(1, limit);
   async function runner() {
     while (idx < items.length) {
-      if (uploadCancelled) return;
-      while (uploadPaused) {
+      if (session.cancelled) return;
+      while (session.paused) {
         await new Promise((r) => setTimeout(r, 200));
-        if (uploadCancelled) return;
+        if (session.cancelled) return;
       }
       const myIdx = idx++;
       const item = items[myIdx];
@@ -2807,7 +3037,7 @@ async function runPool(items, limit, worker, onEach) {
 // now run genuinely in parallel — the CPU keeps compressing the next file
 // while already-compressed files are mid-upload, instead of each worker
 // slot doing compress-then-upload-then-next serially.
-async function runCompressUploadPipeline(items, compressLimit, uploadLimit, compressFn, uploadFn, onEach) {
+async function runCompressUploadPipeline(items, compressLimit, uploadLimit, compressFn, uploadFn, onEach, session) {
   const queue = []; // items with a compressed result ready to upload
   let queueResolve = null;
   let compressIdx = 0;
@@ -2834,10 +3064,10 @@ async function runCompressUploadPipeline(items, compressLimit, uploadLimit, comp
 
   async function compressRunner() {
     while (compressIdx < items.length) {
-      if (uploadCancelled) return;
-      while (uploadPaused) {
+      if (session.cancelled) return;
+      while (session.paused) {
         await new Promise((r) => setTimeout(r, 200));
-        if (uploadCancelled) return;
+        if (session.cancelled) return;
       }
       const myIdx = compressIdx++;
       const item = items[myIdx];
@@ -2857,10 +3087,10 @@ async function runCompressUploadPipeline(items, compressLimit, uploadLimit, comp
 
   async function uploadRunner() {
     for (;;) {
-      if (uploadCancelled) return;
-      while (uploadPaused) {
+      if (session.cancelled) return;
+      while (session.paused) {
         await new Promise((r) => setTimeout(r, 200));
-        if (uploadCancelled) return;
+        if (session.cancelled) return;
       }
       const entry = await waitForQueueItem();
       if (!entry) {
@@ -2882,8 +3112,12 @@ async function runCompressUploadPipeline(items, compressLimit, uploadLimit, comp
 
 
 ipcMain.handle('start-upload', async (event, { files, config }) => {
-  uploadCancelled = false;
-  uploadPaused = false;
+  // Session state scoped to THIS window only (see uploadSessions/
+  // getUploadSession above) — a second window running its own upload has
+  // its own independent pause/cancel, never affected by this one.
+  const session = getUploadSession(event.sender.id);
+  session.cancelled = false;
+  session.paused = false;
 
   // Register this device with FotoYu (once per app session) before any
   // uploads run — see ensureDeviceRegistered()'s comment for why this
@@ -2917,7 +3151,7 @@ ipcMain.handle('start-upload', async (event, { files, config }) => {
     compressedCount += 1;
     bytesBefore += compressed.originalSize;
     bytesAfter += compressed.compressedSize;
-    mainWindow.webContents.send('compress-progress', {
+    event.sender.send('compress-progress', {
       processed: Math.min(compressedCount, total),
       total,
       bytesBefore,
@@ -2929,7 +3163,7 @@ ipcMain.handle('start-upload', async (event, { files, config }) => {
 
   // ---- Stage 2: upload (network-bound) — takes the already-compressed result ----
   async function uploadStep(file, compressed) {
-    if (uploadCancelled) return { outcome: 'cancelled' };
+    if (session.cancelled) return { outcome: 'cancelled' };
 
     if (compressed.unreadable) {
       return { outcome: 'failed', error: `Tidak bisa dibaca: ${compressed.error}` };
@@ -3094,7 +3328,7 @@ ipcMain.handle('start-upload', async (event, { files, config }) => {
     const speed = elapsedSec > 0 ? (processed / elapsedSec).toFixed(1) : '0.0';
     const remaining = total - processed;
     const eta = speed > 0 ? Math.round(remaining / parseFloat(speed)) : 0;
-    mainWindow.webContents.send('upload-progress', { done, failed, dup, total, processed, speed, eta });
+    event.sender.send('upload-progress', { done, failed, dup, total, processed, speed, eta });
   }
 
   // ---- Pass 1: process every file once ----
@@ -3102,30 +3336,30 @@ ipcMain.handle('start-upload', async (event, { files, config }) => {
   await runCompressUploadPipeline(files, compressWorkers, uploadWorkers, compressStep, uploadStep, (result, file) => {
     const { outcome, error } = result;
     if (outcome !== 'cancelled') {
-      mainWindow.webContents.send('file-status', { file: file.name, outcome, error });
+      event.sender.send('file-status', { file: file.name, outcome, error });
     }
     if (outcome === 'failed') { failed += 1; failedFiles.push(file); }
     else if (outcome === 'dup') dup += 1;
     else if (outcome === 'done') done += 1;
     sendProgress();
-  });
+  }, session);
 
   // ---- Auto-retry: keep retrying files that failed, with a short delay
   // between rounds (helps transient network hiccups clear up), until they
   // all succeed or we hit a safety ceiling (in case a file is permanently
   // broken and would otherwise retry forever).
   const SAFETY_MAX_ROUNDS = 40;
-  if (autoRetry && !uploadCancelled) {
+  if (autoRetry && !session.cancelled) {
     let toRetry = failedFiles;
     const effectiveMaxRounds = Math.max(maxRetries, SAFETY_MAX_ROUNDS);
     for (let round = 1; round <= effectiveMaxRounds && toRetry.length > 0; round++) {
-      if (uploadCancelled) break;
+      if (session.cancelled) break;
       // Small growing delay before each retry round (1s, 2s, 3s... capped
       // at 5s) so brief network issues have a chance to resolve.
       await new Promise((r) => setTimeout(r, Math.min(5000, round * 1000)));
-      if (uploadCancelled) break;
+      if (session.cancelled) break;
 
-      mainWindow.webContents.send('retry-round', { round, count: toRetry.length });
+      event.sender.send('retry-round', { round, count: toRetry.length });
       const stillFailing = [];
       await runCompressUploadPipeline(toRetry, compressWorkers, uploadWorkers, compressStep, uploadStep, (result, file) => {
         const { outcome, error } = result;
@@ -3137,23 +3371,23 @@ ipcMain.handle('start-upload', async (event, { files, config }) => {
           failed -= 1; done += 1;
         }
         if (outcome !== 'cancelled') {
-          mainWindow.webContents.send('file-status', {
+          event.sender.send('file-status', {
             file: file.name, outcome, error, retry: round,
           });
         }
         sendProgress();
-      });
+      }, session);
       toRetry = stillFailing;
     }
     if (toRetry.length > 0) {
-      mainWindow.webContents.send('retry-exhausted', {
+      event.sender.send('retry-exhausted', {
         files: toRetry.map((f) => f.name),
       });
     }
   }
 
   return {
-    ok: true, done, failed, dup, cancelled: uploadCancelled,
+    ok: true, done, failed, dup, cancelled: session.cancelled,
     bytesBefore, bytesAfter,
   };
 });

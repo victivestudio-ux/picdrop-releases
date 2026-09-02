@@ -19,6 +19,15 @@ contextBridge.exposeInMainWorld('api', {
   fotoyuLogin: (identifier, password) => ipcRenderer.invoke('fotoyu-login', { identifier, password }),
   fotoyuSearchFototree: (query, token) => ipcRenderer.invoke('fotoyu-search-fototree', { query, token }),
   fotoyuTreeDetail: (treeId, token) => ipcRenderer.invoke('fotoyu-tree-detail', { treeId, token }),
+  // Chat Massal ke Pembeli (Analisis Akun, grup Terjual)
+  fotoyuGetBuyers: (contentId, token) => ipcRenderer.invoke('fotoyu-get-buyers', { contentId, token }),
+  fotoyuGetOrCreateRoom: (memberId, token) => ipcRenderer.invoke('fotoyu-get-or-create-room', { memberId, token }),
+  fotoyuSendChatMessage: (memberId, roomId, message, token) => ipcRenderer.invoke('fotoyu-send-chat-message', { memberId, roomId, message, token }),
+  // Edit Konten massal (Analisis Akun) — ubah harga dan/atau FotoTree untuk
+  // beberapa foto terpilih sekaligus. opts: { price, tagId, currencyId }.
+  fotoyuUpdateCreationsBulk: (contentIds, opts, token) => ipcRenderer.invoke('fotoyu-update-creations-bulk', {
+    contentIds, price: opts?.price, tagId: opts?.tagId, currencyId: opts?.currencyId, token,
+  }),
   fotoyuGetFee: (price, tagId, token) => ipcRenderer.invoke('fotoyu-get-fee', { price, tagId, token }),
   fotoyuCheckNewSales: (token, lastKnownContentId) => ipcRenderer.invoke('fotoyu-check-new-sales', { token, lastKnownContentId }),
   fotoyuGetBalance: (token) => ipcRenderer.invoke('fotoyu-get-balance', { token }),
@@ -118,4 +127,8 @@ contextBridge.exposeInMainWorld('api', {
   logResendDebug: (label, data) => ipcRenderer.invoke('log-resend-debug', { label, data }),
   saveAutoResendSettings: (settings) => ipcRenderer.invoke('save-auto-resend-settings', settings),
   loadAutoResendSettings: () => ipcRenderer.invoke('load-auto-resend-settings'),
+
+  // --- Buka Jendela Baru: upload 2 folder sekaligus secara paralel, tiap
+  // jendela independen (lihat comment di main.js's openNewWindow handler) ---
+  openNewWindow: () => ipcRenderer.invoke('open-new-window'),
 });

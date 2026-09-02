@@ -772,8 +772,7 @@ document.getElementById('pickMediaBtn')?.addEventListener('click', async () => {
   const dropzone = document.getElementById('folderDropzone');
   if (display) display.textContent = `${files.length} file dipilih manual`;
   if (dropzone) dropzone.classList.add('has-folder');
-  document.getElementById('scanMeta').textContent = formatDurationEstimate(files.length);
-  updateFilesReadyUI(files.length);
+  document.getElementById('scanMeta').textContent = formatDurationEstimate(files.length);  updateFilesReadyUI(files.length);
 
   // Preview EXIF date dari file pertama, sama seperti mode folder.
   if (!document.getElementById('customDate')?.checked) {
@@ -783,6 +782,19 @@ document.getElementById('pickMediaBtn')?.addEventListener('click', async () => {
       document.getElementById('uploadDate').value = d.toISOString().slice(0, 10);
       document.getElementById('uploadTime').value = d.toTimeString().slice(0, 5);
     }
+  }
+});
+
+// Buka jendela Picdrop kedua — upload/tethering/tree-scan 2+ folder sekaligus
+// secara paralel, jendela baru adalah instance app penuh dengan state
+// sendiri untuk fitur-fitur itu (lihat uploadSessions/tetheringSessions/
+// treeScanSessions per-window di main.js). Dibatasi maksimal 2 jendela
+// tambahan (total maksimal 3 jendela) — main.js yang menegakkan batas ini
+// dan mengembalikan { ok:false, error } kalau sudah penuh.
+document.getElementById('openNewWindowBtn')?.addEventListener('click', async () => {
+  const res = await window.api.openNewWindow();
+  if (res && res.ok === false) {
+    alert(res.error || 'Tidak bisa membuka jendela baru.');
   }
 });
 
@@ -1431,6 +1443,8 @@ async function fetchAllCreationsForDate(date, token, filter, onBatch) {
 }
 
 let analyticsLoadedPhotos = [];
+let analyticsEditSelectedTagId = null;
+let analyticsEditFototreeSearchTimer = null;
 
 async function loadAnalyticsPage() {
   const token = document.getElementById('apiToken')?.value || '';
@@ -1521,6 +1535,9 @@ function wireStatCardClicks(container) {
 function renderFilteredAnalyticsPhotos(photos) {
   const grid = document.getElementById('analyticsPhotoGrid');
   if (!grid) return;
+  analyticsSelectedIds = new Set();
+  analyticsCurrentFilteredPhotos = photos;
+  updateAnalyticsEditBar();
   if (photos.length === 0) {
     grid.innerHTML = 'Tidak ada foto yang cocok dengan kategori ini.';
     return;
@@ -1529,10 +1546,348 @@ function renderFilteredAnalyticsPhotos(photos) {
   photos.forEach((photo) => {
     const div = document.createElement('div');
     div.className = 'thumb analytics-thumb';
+    div.style.cssText = 'position:relative;';
     div.style.backgroundImage = `url(${photo.url || ''})`;
     div.title = photo.title || '';
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'analytics-thumb-select';
+    checkbox.style.cssText = 'position:absolute; top:6px; left:6px; width:18px; height:18px; cursor:pointer; z-index:2;';
+    checkbox.addEventListener('click', (e) => e.stopPropagation());
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) analyticsSelectedIds.add(photo.content_id);
+      else analyticsSelectedIds.delete(photo.content_id);
+      updateAnalyticsEditBar();
+    });
+    div.appendChild(checkbox);
+
     div.addEventListener('click', () => openPhotoDetail(photo.content_id));
     grid.appendChild(div);
+  });
+}
+
+// Toolbar "Edit Konten" — muncul di atas grid begitu ada minimal 1 foto
+// dipilih. Dibuat sekali, lalu isi/tampil-sembunyi diperbarui setiap
+// seleksi berubah (bukan dibuat ulang tiap saat, supaya tidak kedip).
+function ensureAnalyticsEditBar() {
+  let bar = document.getElementById('analyticsEditBar');
+  if (bar) return bar;
+  const grid = document.getElementById('analyticsPhotoGrid');
+  if (!grid || !grid.parentNode) return null;
+  bar = document.createElement('div');
+  bar.id = 'analyticsEditBar';
+  bar.style.cssText = 'display:none; align-items:center; gap:12px; padding:10px 14px; margin-bottom:10px; background:var(--card-bg, #1a1a22); border:1px solid var(--border, #2a2a35); border-radius:10px;';
+  bar.innerHTML = `
+    <span id="analyticsEditBarCount" style="font-size:13px; color:var(--text-secondary, #9aa0ac);"></span>
+    <button id="analyticsEditBarSelectAll" class="btn btn-outline btn-sm" style="margin-left:auto;">Pilih Semua</button>
+    <button id="analyticsEditBarClear" class="btn btn-outline btn-sm">Batal Pilih</button>
+    <button id="analyticsEditBarBtn" class="btn btn-primary btn-sm">✏️ Edit Konten</button>
+    <button id="analyticsChatBarBtn" class="btn btn-primary btn-sm" style="display:none;">💬 Chat Massal</button>
+  `;
+  grid.parentNode.insertBefore(bar, grid);
+
+  bar.querySelector('#analyticsEditBarSelectAll').addEventListener('click', () => {
+    analyticsCurrentFilteredPhotos.forEach((p) => analyticsSelectedIds.add(p.content_id));
+    document.querySelectorAll('.analytics-thumb-select').forEach((cb) => { cb.checked = true; });
+    updateAnalyticsEditBar();
+  });
+  bar.querySelector('#analyticsEditBarClear').addEventListener('click', () => {
+    analyticsSelectedIds.clear();
+    document.querySelectorAll('.analytics-thumb-select').forEach((cb) => { cb.checked = false; });
+    updateAnalyticsEditBar();
+  });
+  bar.querySelector('#analyticsEditBarBtn').addEventListener('click', openAnalyticsEditModal);
+  bar.querySelector('#analyticsChatBarBtn').addEventListener('click', openAnalyticsChatModal);
+
+  return bar;
+}
+
+function updateAnalyticsEditBar() {
+  const bar = ensureAnalyticsEditBar();
+  if (!bar) return;
+  const n = analyticsSelectedIds.size;
+  // Toolbar tampil begitu grup difilter (ada foto di grid), tidak perlu
+  // nunggu ada yang dicentang dulu — supaya "Pilih Semua"/"Edit Konten"
+  // langsung kelihatan begitu klik salah satu kartu statistik di atas.
+  bar.style.display = analyticsCurrentFilteredPhotos.length > 0 ? 'flex' : 'none';
+  const countEl = bar.querySelector('#analyticsEditBarCount');
+  if (countEl) countEl.textContent = `${n.toLocaleString('id-ID')} foto dipilih`;
+  const editBtn = bar.querySelector('#analyticsEditBarBtn');
+  if (editBtn) {
+    editBtn.disabled = n === 0;
+    editBtn.style.opacity = n === 0 ? '0.5' : '1';
+    editBtn.style.cursor = n === 0 ? 'not-allowed' : 'pointer';
+  }
+  // Chat Massal hanya untuk foto yang SUDAH TERJUAL (FotoYu cuma izinkan
+  // penjual mulai chat duluan ke pembeli, bukan sekadar yang terkonfirmasi
+  // RoboYu) — tombol ini disembunyikan total di luar grup itu, bukan
+  // sekadar di-disable, supaya tidak menyesatkan.
+  const chatBtn = bar.querySelector('#analyticsChatBarBtn');
+  if (chatBtn) {
+    const soldSelectedCount = analyticsCurrentFilteredPhotos.filter((p) => analyticsSelectedIds.has(p.content_id) && p.purchase_status === 'sold').length;
+    const allFilteredAreSold = analyticsCurrentFilteredPhotos.length > 0 && analyticsCurrentFilteredPhotos.every((p) => p.purchase_status === 'sold');
+    chatBtn.style.display = allFilteredAreSold ? 'inline-flex' : 'none';
+    chatBtn.disabled = soldSelectedCount === 0;
+    chatBtn.style.opacity = soldSelectedCount === 0 ? '0.5' : '1';
+    chatBtn.style.cursor = soldSelectedCount === 0 ? 'not-allowed' : 'pointer';
+  }
+}
+
+// Modal Edit Konten massal — ubah harga dan/atau pindah FotoTree untuk
+// beberapa foto terpilih sekaligus. FUNGSI INI SEMPAT HILANG dari build
+// general (masih ada di build pribadi, yang basisnya general v0.1.85) —
+// diporting balik 2026-09-02. Hilangnya fungsi ini yang sebelumnya bikin
+// baris addEventListener('click', openAnalyticsEditModal) di
+// ensureAnalyticsEditBar() throw ReferenceError begitu bar itu dibuat,
+// yang otomatis membatalkan baris SETELAHNYA juga (listener Chat Massal) —
+// makanya dua tombol itu sama-sama tidak merespons klik sebelum fix ini.
+function openAnalyticsEditModal() {
+  const ids = Array.from(analyticsSelectedIds);
+  if (ids.length === 0) return;
+  analyticsEditSelectedTagId = null;
+
+  let overlay = document.getElementById('analyticsEditOverlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'analyticsEditOverlay';
+    overlay.className = 'gallery-overlay';
+    document.body.appendChild(overlay);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) overlay.classList.remove('open');
+    });
+  }
+  overlay.innerHTML = `
+    <div class="gallery-card photo-detail-card" style="max-width:440px;">
+      <div class="gallery-header">
+        <h3>Edit ${ids.length.toLocaleString('id-ID')} Foto</h3>
+        <button class="gallery-close" id="analyticsEditCloseBtn">✕</button>
+      </div>
+      <div style="padding:16px; display:flex; flex-direction:column; gap:16px;">
+        <div>
+          <label style="display:block; font-size:12.5px; margin-bottom:6px; color:var(--text-secondary, #9aa0ac);">Harga baru (kosongkan jika tidak diubah)</label>
+          <input type="number" id="analyticsEditPriceInput" placeholder="cth. 25000" style="width:100%; padding:9px 12px; border-radius:8px; border:1px solid var(--border, #2a2a35); background:var(--bg-soft, #12121a); color:inherit;" />
+        </div>
+        <div style="position:relative;">
+          <label style="display:block; font-size:12.5px; margin-bottom:6px; color:var(--text-secondary, #9aa0ac);">Pindah ke FotoTree (kosongkan jika tidak diubah)</label>
+          <input type="text" id="analyticsEditFototreeInput" placeholder="Ketik nama event/FotoTree..." style="width:100%; padding:9px 12px; border-radius:8px; border:1px solid var(--border, #2a2a35); background:var(--bg-soft, #12121a); color:inherit;" />
+          <div id="analyticsEditFototreeSuggestions" class="suggestions-box" style="position:absolute; top:100%; left:0; right:0; z-index:20; max-height:220px; overflow-y:auto;"></div>
+        </div>
+        <div id="analyticsEditStatus" style="font-size:12.5px; color:var(--text-secondary, #9aa0ac);"></div>
+        <button id="analyticsEditApplyBtn" class="btn btn-primary" style="width:100%;">Terapkan ke ${ids.length.toLocaleString('id-ID')} Foto</button>
+      </div>
+    </div>
+  `;
+  overlay.classList.add('open');
+  document.getElementById('analyticsEditCloseBtn').addEventListener('click', () => overlay.classList.remove('open'));
+
+  const fototreeInput = document.getElementById('analyticsEditFototreeInput');
+  const suggestionsBox = document.getElementById('analyticsEditFototreeSuggestions');
+
+  // Jalankan pencarian dengan query apa pun (termasuk kosong — backend
+  // FotoYu mengembalikan daftar FotoTree milik akun ini kalau name= kosong,
+  // jadi begitu field difokus langsung muncul semua rekomendasi, sama
+  // seperti live dari web FotoYu, bukan nunggu ketik dulu).
+  function runFototreeSearch(q) {
+    clearTimeout(analyticsEditFototreeSearchTimer);
+    suggestionsBox.innerHTML = '<div class="suggestions-empty">Mencari…</div>';
+    suggestionsBox.classList.add('open');
+    analyticsEditFototreeSearchTimer = setTimeout(async () => {
+      const token = document.getElementById('apiToken')?.value || '';
+      const res = await window.api.fotoyuSearchFototree(q, token);
+      suggestionsBox.innerHTML = '';
+      if (!res.ok) {
+        const err = document.createElement('div');
+        err.className = 'suggestions-empty';
+        err.textContent = res.error;
+        suggestionsBox.appendChild(err);
+        return;
+      }
+      if (res.items.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'suggestions-empty';
+        empty.textContent = 'Tidak ada FotoTree yang cocok.';
+        suggestionsBox.appendChild(empty);
+        return;
+      }
+      res.items.forEach((item) => {
+        const el = document.createElement('div');
+        el.className = 'suggestion-item';
+        el.textContent = `${item.name}${item.location ? ` — ${item.location.name}` : ''}`;
+        el.addEventListener('click', () => {
+          analyticsEditSelectedTagId = item.tag_id || item.id;
+          fototreeInput.value = item.name;
+          suggestionsBox.classList.remove('open');
+          suggestionsBox.innerHTML = '';
+        });
+        suggestionsBox.appendChild(el);
+      });
+    }, 300);
+  }
+
+  fototreeInput.addEventListener('focus', () => {
+    if (suggestionsBox.classList.contains('open')) return; // sudah terbuka, jangan re-fetch
+    runFototreeSearch(fototreeInput.value.trim());
+  });
+  fototreeInput.addEventListener('input', () => {
+    analyticsEditSelectedTagId = null;
+    runFototreeSearch(fototreeInput.value.trim());
+  });
+
+  document.getElementById('analyticsEditApplyBtn').addEventListener('click', async () => {
+    const statusEl = document.getElementById('analyticsEditStatus');
+    const priceVal = document.getElementById('analyticsEditPriceInput').value.trim();
+    const applyBtn = document.getElementById('analyticsEditApplyBtn');
+
+    if (!priceVal && !analyticsEditSelectedTagId) {
+      statusEl.textContent = 'Isi harga baru dan/atau pilih FotoTree tujuan dulu.';
+      statusEl.style.color = 'var(--red, #ef4444)';
+      return;
+    }
+    if (fototreeInput.value.trim() && !analyticsEditSelectedTagId) {
+      statusEl.textContent = 'Pilih salah satu FotoTree dari daftar saran, bukan cuma ketik nama.';
+      statusEl.style.color = 'var(--red, #ef4444)';
+      return;
+    }
+
+    applyBtn.disabled = true;
+    statusEl.textContent = '';
+
+    let elapsedSec = 0;
+    applyBtn.textContent = `Menerapkan… (${elapsedSec}dtk)`;
+    const tickTimer = setInterval(() => {
+      elapsedSec++;
+      applyBtn.textContent = `Menerapkan… (${elapsedSec}dtk)`;
+      if (elapsedSec === 10) {
+        statusEl.textContent = `Masih diproses server FotoYu untuk ${ids.length.toLocaleString('id-ID')} foto${analyticsEditSelectedTagId ? ' (termasuk pindah FotoTree, biasanya lebih lama)' : ''}. Mohon tunggu, jangan tutup jendela ini.`;
+        statusEl.style.color = 'var(--text-secondary, #9aa0ac)';
+      }
+    }, 1000);
+
+    const token = document.getElementById('apiToken')?.value || '';
+    const currencyId = document.getElementById('currencyId')?.value || '';
+    const res = await window.api.fotoyuUpdateCreationsBulk(ids, {
+      price: priceVal || undefined,
+      tagId: analyticsEditSelectedTagId || undefined,
+      currencyId,
+    }, token);
+    clearInterval(tickTimer);
+
+    if (!res.ok) {
+      statusEl.textContent = `Gagal: ${res.error || 'error tidak diketahui'}`;
+      statusEl.style.color = 'var(--red, #ef4444)';
+      applyBtn.disabled = false;
+      applyBtn.textContent = `Terapkan ke ${ids.length.toLocaleString('id-ID')} Foto`;
+      return;
+    }
+
+    // Update data lokal supaya grid & kartu statistik langsung mencerminkan
+    // perubahan tanpa perlu reload tanggal dari server.
+    const idSet = new Set(ids);
+    analyticsLoadedPhotos.forEach((p) => {
+      if (!idSet.has(p.content_id)) return;
+      if (priceVal) p.price = parseInt(priceVal, 10);
+    });
+
+    statusEl.textContent = 'Berhasil diterapkan.';
+    statusEl.style.color = 'var(--green, #22c55e)';
+    setTimeout(() => {
+      overlay.classList.remove('open');
+      analyticsSelectedIds.clear();
+      renderFilteredAnalyticsPhotos(analyticsCurrentFilteredPhotos);
+    }, 700);
+  });
+}
+
+// Modal Chat Massal — kirim pesan template yang sama ke semua pembeli dari
+// foto-foto terjual yang dipilih. Alur per foto: content_id -> GET buyers
+// (dapat member_id pembeli) -> POST rooms (dapat/buat room_id) -> POST
+// messages (kirim). Di-dedupe per member_id supaya pembeli yang beli lebih
+// dari satu foto di grup ini cuma dapat satu pesan, bukan berkali-kali.
+async function openAnalyticsChatModal() {
+  const selectedSold = analyticsCurrentFilteredPhotos.filter((p) => analyticsSelectedIds.has(p.content_id) && p.purchase_status === 'sold');
+  if (selectedSold.length === 0) return;
+
+  let overlay = document.getElementById('analyticsChatOverlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'analyticsChatOverlay';
+    overlay.className = 'gallery-overlay';
+    document.body.appendChild(overlay);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) overlay.classList.remove('open');
+    });
+  }
+  overlay.innerHTML = `
+    <div class="gallery-card photo-detail-card" style="max-width:440px;">
+      <div class="gallery-header">
+        <h3>Chat ke Pembeli (${selectedSold.length.toLocaleString('id-ID')} foto)</h3>
+        <button class="gallery-close" id="analyticsChatCloseBtn">✕</button>
+      </div>
+      <div style="padding:16px; display:flex; flex-direction:column; gap:14px;">
+        <div>
+          <label style="display:block; font-size:12.5px; margin-bottom:6px; color:var(--text-secondary, #9aa0ac);">Pesan (dikirim sama persis ke setiap pembeli)</label>
+          <textarea id="analyticsChatMessageInput" rows="4" placeholder="cth. Terima kasih sudah membeli foto..." style="width:100%; padding:9px 12px; border-radius:8px; border:1px solid var(--border, #2a2a35); background:var(--bg-soft, #12121a); color:inherit; font-family:inherit; resize:vertical;"></textarea>
+        </div>
+        <div id="analyticsChatStatus" style="font-size:12.5px; color:var(--text-secondary, #9aa0ac); white-space:pre-line;"></div>
+        <button id="analyticsChatSendBtn" class="btn btn-primary" style="width:100%;">Kirim ke Pembeli</button>
+      </div>
+    </div>
+  `;
+  overlay.classList.add('open');
+  document.getElementById('analyticsChatCloseBtn').addEventListener('click', () => overlay.classList.remove('open'));
+
+  document.getElementById('analyticsChatSendBtn').addEventListener('click', async () => {
+    const sendBtn = document.getElementById('analyticsChatSendBtn');
+    const statusEl = document.getElementById('analyticsChatStatus');
+    const message = document.getElementById('analyticsChatMessageInput').value.trim();
+    if (!message) {
+      statusEl.textContent = 'Tulis pesan dulu.';
+      statusEl.style.color = 'var(--red, #ef4444)';
+      return;
+    }
+
+    sendBtn.disabled = true;
+    const token = document.getElementById('apiToken')?.value || '';
+
+    // Kumpulkan member_id unik dari semua foto terpilih dulu (lookup
+    // buyers per content_id), baru kirim satu pesan per pembeli unik.
+    statusEl.textContent = 'Mengambil data pembeli...';
+    const memberIdSet = new Map(); // member_id -> nickname (buat ditampilkan di status)
+    for (let i = 0; i < selectedSold.length; i++) {
+      const photo = selectedSold[i];
+      statusEl.textContent = `Mengambil data pembeli... (${i + 1}/${selectedSold.length})`;
+      const res = await window.api.fotoyuGetBuyers(photo.content_id, token);
+      if (res.ok) {
+        res.buyers.forEach((b) => { if (b.memberId) memberIdSet.set(b.memberId, b.nickname || b.username || b.memberId); });
+      }
+    }
+
+    if (memberIdSet.size === 0) {
+      statusEl.textContent = 'Tidak ada data pembeli yang berhasil diambil.';
+      statusEl.style.color = 'var(--red, #ef4444)';
+      sendBtn.disabled = false;
+      return;
+    }
+
+    const entries = Array.from(memberIdSet.entries());
+    let sent = 0;
+    let failed = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const [memberId, nickname] = entries[i];
+      statusEl.textContent = `Mengirim ke ${nickname}... (${i + 1}/${entries.length})\nBerhasil: ${sent} · Gagal: ${failed}`;
+      const roomRes = await window.api.fotoyuGetOrCreateRoom(memberId, token);
+      if (!roomRes.ok) { failed++; continue; }
+      const sendRes = await window.api.fotoyuSendChatMessage(memberId, roomRes.roomId, message, token);
+      if (sendRes.ok) sent++; else failed++;
+      // Jeda kecil antar-kirim biar tidak terlihat seperti spam ke server.
+      await new Promise((r) => setTimeout(r, 600));
+    }
+
+    statusEl.textContent = `Selesai. Berhasil: ${sent} · Gagal: ${failed} · Total pembeli unik: ${entries.length}`;
+    statusEl.style.color = failed === 0 ? 'var(--green, #22c55e)' : 'var(--yellow, #eab308)';
+    sendBtn.disabled = false;
+    sendBtn.textContent = 'Kirim Lagi';
   });
 }
 
