@@ -1,18 +1,12 @@
-name: Build & Publish macOS
-# Jalan otomatis setiap kali tag versi baru di-push, misalnya:
-#   git tag v0.1.7
-#   git push origin v0.1.7
+name: Build macOS (temp - artifact only, no publish)
+# VERSI SEMENTARA untuk build manual di repo terpisah (bukan
+# victivestudio-ux/picdrop-releases) - TIDAK mencoba publish ke GitHub
+# Releases sama sekali (repo ini tidak punya secret GH_TOKEN yang valid
+# untuk publish, dan memang tidak perlu - hasil build didownload manual
+# dari sini lalu di-upload sendiri ke release asli).
 #
-# GitHub akan menjalankan build ini di komputer macOS milik GitHub
-# (gratis, tidak perlu Mac fisik sama sekali), lalu upload hasil .dmg/.zip
-# ke GitHub Release yang sama dipakai untuk auto-update.
-#
-# Bisa juga dipicu manual lewat tab "Actions" di GitHub (tombol
-# "Run workflow") tanpa perlu push tag, untuk testing.
+# Bisa dipicu manual lewat tab "Actions" -> tombol "Run workflow".
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch: {}
 jobs:
   build-mac:
@@ -20,15 +14,14 @@ jobs:
     # sudah dipensiunkan total oleh GitHub sejak Desember 2025, dan
     # macos-14 sedang dalam proses dipensiunkan mulai Juli 2026 sampai
     # unsupported total November 2026, jadi keduanya dihindari).
-    # Ditemukan 2026-08-09: macos-latest (saat itu mengarah ke macOS 14)
-    # punya bug race condition yang cukup dikenal di komunitas
-    # electron-builder: hdiutil sudah otomatis melepas (detach) volume
-    # DMG sebelum electron-builder sempat menjalankan command detach-nya
-    # sendiri, menyebabkan build gagal dengan "hdiutil: detach failed -
-    # No such file or directory" meskipun semua file lain sudah berhasil
-    # di-upload. macos-15 dipilih sebagai versi stabil (bukan yang
-    # terbaru macos-26, juga bukan yang lagi dipensiunkan) untuk
-    # menghindari isu di ujung siklus hidup manapun.
+    # macos-latest (saat itu mengarah ke macOS 14) punya bug race
+    # condition yang cukup dikenal di komunitas electron-builder: hdiutil
+    # sudah otomatis melepas (detach) volume DMG sebelum electron-builder
+    # sempat menjalankan command detach-nya sendiri, menyebabkan build
+    # gagal dengan "hdiutil: detach failed - No such file or directory"
+    # meskipun semua file lain sudah berhasil di-upload. macos-15 dipilih
+    # sebagai versi stabil untuk menghindari isu di ujung siklus hidup
+    # manapun.
     runs-on: macos-15
     steps:
       - name: Checkout kode
@@ -40,30 +33,35 @@ jobs:
       - name: Install dependency
         run: npm install
       - name: Pastikan binary sharp ada untuk KEDUA arsitektur Mac
-        # PENTING (ditemukan 2026-08-11): asumsi lama bahwa "npm install"
-        # biasa otomatis menarik binary native sharp untuk arm64 DAN x64
-        # sekaligus TERNYATA SALAH. npm cuma menarik binary yang cocok
-        # dengan host runner GitHub Actions ini (arm64, karena macos-15
-        # runner GitHub berbasis Apple Silicon). Hasilnya, build untuk
-        # target darwin-x64 (Intel) kebawa binary sharp yang salah
-        # arsitektur, dan app crash saat dibuka di Mac Intel dengan error
-        # "Could not load the sharp module using the darwin-x64 runtime".
-        # Fix: paksa npm menarik KEDUA binary secara eksplisit di sini,
-        # sebelum electron-builder mulai packaging.
+        # PENTING: asumsi lama bahwa "npm install" biasa otomatis menarik
+        # binary native sharp untuk arm64 DAN x64 sekaligus TERNYATA
+        # SALAH. npm cuma menarik binary yang cocok dengan host runner
+        # GitHub Actions ini (arm64, karena macos-15 runner GitHub
+        # berbasis Apple Silicon). Hasilnya, build untuk target darwin-x64
+        # (Intel) kebawa binary sharp yang salah arsitektur, dan app
+        # crash saat dibuka di Mac Intel dengan error "Could not load the
+        # sharp module using the darwin-x64 runtime". Fix: paksa npm
+        # menarik KEDUA binary secara eksplisit di sini, sebelum
+        # electron-builder mulai packaging.
         run: |
           npm install --cpu=x64 --os=darwin sharp
           npm install --cpu=arm64 --os=darwin sharp
-      - name: Build dan publish ke GitHub Releases - universal arm64 + x64 jadi 1 file
-        # Sejak v0.1.84: package.json "mac.target" diubah dari 2 arch terpisah
-        # (["x64","arm64"]) menjadi ["universal"] - electron-builder sekarang
-        # membangun app arm64 dan x64 secara internal lalu MENGGABUNGKAN
-        # keduanya jadi satu .dmg/.zip universal (via lipo), bukan lagi 2 file
-        # terpisah. Langkah instalasi sharp di atas (kedua arsitektur) tetap
-        # WAJIB ada apa adanya - proses merge ini butuh kedua binary native
-        # tersedia sekaligus di node_modules saat packaging berjalan.
-        run: npx electron-builder --mac --publish always
-        env:
-          # GH_TOKEN diambil dari GitHub Secrets repo ini (Settings ->
-          # Secrets and variables -> Actions -> New repository secret).
-          # Pakai token yang SAMA dengan yang dipakai untuk publish Windows.
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      - name: Build (TANPA publish) - universal arm64 + x64 jadi 1 file
+        # --publish never: cuma build lokal di runner, TIDAK mencoba
+        # mengirim apapun ke GitHub Releases. Makanya juga tidak perlu
+        # env GH_TOKEN sama sekali di step ini - repo sementara ini
+        # memang tidak dikonfigurasi untuk publish.
+        run: npx electron-builder --mac --publish never
+      - name: Upload hasil build sebagai Artifact (untuk didownload manual)
+        # Artifact ini muncul di halaman ringkasan run (Actions -> run
+        # ini -> bagian "Artifacts" di bawah), bisa didownload sebagai
+        # .zip lalu isinya (.dmg dkk) di-upload manual ke release asli.
+        uses: actions/upload-artifact@v4
+        with:
+          name: picdrop-mac-build
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/*.blockmap
+          if-no-files-found: error
+          retention-days: 7
