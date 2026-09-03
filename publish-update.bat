@@ -36,20 +36,26 @@ echo   Catatan Rilis (Release Notes)
 echo ===================================================
 echo Tulis 1-3 baris yang bakal muncul di popup update user.
 echo Kosongkan baris kalau nggak butuh (misal cuma 1-2 baris).
+echo Boleh pakai simbol apa saja (&, %%, dsb) - aman.
 echo.
-set /p NOTE1="Baris 1: "
-set /p NOTE2="Baris 2 (opsional): "
-set /p NOTE3="Baris 3 (opsional): "
 
 set NOTES_FILE=%TEMP%\picdrop-release-notes.md
 if exist "%NOTES_FILE%" del "%NOTES_FILE%"
-if not "%NOTE1%"=="" echo %NOTE1%>>"%NOTES_FILE%"
-if not "%NOTE2%"=="" echo %NOTE2%>>"%NOTES_FILE%"
-if not "%NOTE3%"=="" echo %NOTE3%>>"%NOTES_FILE%"
 
-if not exist "%NOTES_FILE%" (
-    echo Peningkatan performa dan perbaikan bug>"%NOTES_FILE%"
-)
+REM Ditangani lewat PowerShell (bukan "set /p" CMD biasa) supaya teks yang
+REM diketik user aman dari simbol yang biasanya berbahaya di batch script
+REM (&, %, |, <, >, ^, tanda kutip) -- CMD "set /p" + "echo %VAR%" gampang
+REM pecah kalau ada simbol itu (persis penyebab window ini nutup sendiri
+REM sebelumnya kalau catatan rilis mengandung "&").
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$lines = @();" ^
+  "$labels = @('Baris 1', 'Baris 2 (opsional)', 'Baris 3 (opsional)');" ^
+  "foreach ($label in $labels) {" ^
+  "  $line = Read-Host $label;" ^
+  "  if ($line -ne '') { $lines += $line }" ^
+  "}" ^
+  "if ($lines.Count -eq 0) { $lines = @('Peningkatan performa dan perbaikan bug') }" ^
+  "$lines | Out-File -FilePath '%NOTES_FILE%' -Encoding utf8"
 
 echo.
 echo Catatan rilis yang akan dipakai:

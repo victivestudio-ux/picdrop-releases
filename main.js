@@ -2539,6 +2539,38 @@ async function upscaleToMeetMinSize(sourcePath, destPath) {
 // instead of silently sending a downgraded file - added 2026-08-16 after
 // the user raised a real concern about buyers receiving upscaled low-res
 // photos without anyone realizing it happened.
+// Cari URL bersih (TANPA watermark FotoYu) untuk satu content_id, lewat
+// endpoint list filter=sold -- ditemukan (2026-09-03) bahwa list
+// filter=resend DAN endpoint creation-details SAMA-SAMA mengembalikan URL
+// dengan instruksi "watermark:1:ce:0:0:2" disisipkan di proxy imgproxy
+// FotoYu, padahal file aslinya di baliknya sama persis dan TIDAK
+// ber-watermark -- tapi list filter=sold, untuk content_id yang identik,
+// konsisten mengembalikan URL BERSIH (tanpa instruksi watermark itu sama
+// sekali). Kalau dipakai apa adanya sebagai fallback resend, buyer bisa
+// menerima foto ber-watermark -- jadi SELALU coba cari versi bersih di
+// sini dulu sebelum fallback ke item.url (yang mungkin ber-watermark).
+// Dibatasi maks beberapa halaman saja (foto yang butuh resend biasanya
+// baru laku, jadi ada di halaman-halaman awal list yang diurutkan
+// purchased_at desc) -- kalau tidak ketemu, balik ke url asal sebagai
+// fallback terakhir (lebih baik terkirim ber-watermark daripada macet).
+async function findCleanSoldUrl(token, contentId, maxPages = 10) {
+  for (let page = 1; page <= maxPages; page++) {
+    try {
+      const url = `${FOTOYU_API_BASE}/gs/v5/creations?page=${page}&limit=20&filter=sold&sort_by=purchased_at&sort_dir=desc`;
+      const res = await fetchWithRetry(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      const json = await res.json();
+      if (!res.ok) return null;
+      const items = (json.result && json.result.data) || [];
+      if (items.length === 0) return null; // habis, tidak ketemu
+      const match = items.find((it) => it.content_id === contentId);
+      if (match && match.url) return match.url;
+    } catch (e) {
+      return null; // gagal cari - biar caller fallback ke item.url apa adanya
+    }
+  }
+  return null;
+}
+
 async function resendSoldPhoto(token, item, opts = {}) {
   const { localFilePath, localSearchDir, allowLowResFallback } = opts;
   const cacheDir = path.join(app.getPath('temp'), 'picdrop-resend');
@@ -2559,7 +2591,8 @@ async function resendSoldPhoto(token, item, opts = {}) {
       fs.copyFileSync(sourcePath, workingSource);
     } else if (allowLowResFallback) {
       usedFallback = true;
-      await downloadFotoyuLowRes(item.url, workingSource);
+      const cleanUrl = await findCleanSoldUrl(token, item.content_id);
+      await downloadFotoyuLowRes(cleanUrl || item.url, workingSource);
     } else {
       // No real source and no permission to fall back - stop here rather
       // than guessing. The renderer is expected to ask the user what to
@@ -2567,6 +2600,7 @@ async function resendSoldPhoto(token, item, opts = {}) {
       // and retry with the answer.
       return { ok: false, needsSource: true, error: 'File asli belum dipilih/tidak ditemukan' };
     }
+
 
     // "Pertajam Otomatis" (AI upscale) is ONLY ever applied to the
     // FALLBACK path (FotoYu's own low-res copy, used when the true
