@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, safeStorage, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -98,6 +98,67 @@ if (IS_WINDOWS) {
 
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
+}
+
+// Perbandingan versi angka sederhana ("0.1.88" vs "0.1.87") -- cukup untuk
+// skema versioning app ini (selalu 3 angka dipisah titik, tidak ada
+// pre-release/build-metadata suffix seperti "-beta").
+function isNewerVersion(remote, current) {
+  const r = String(remote).replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const c = String(current).replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(r.length, c.length); i++) {
+    const rv = r[i] || 0;
+    const cv = c[i] || 0;
+    if (rv > cv) return true;
+    if (rv < cv) return false;
+  }
+  return false;
+}
+
+// Mac TIDAK bisa pakai autoUpdater bawaan (lihat komentar IS_WINDOWS di
+// atas -- Squirrel.framework sengaja dihapus dari build Mac). Sebagai
+// gantinya, ini cuma nembak GitHub Releases API (request HTTP BIASA, bukan
+// mekanisme auto-update apapun -- jadi tidak butuh Squirrel/notarisasi
+// sama sekali) buat tau versi rilis terbaru, lalu kirim banner
+// non-blocking ke renderer kalau ada yang lebih baru. User tetap harus
+// download & install manual dari picdrop.cloud -- ini CUMA notifikasi,
+// bukan auto-update sungguhan.
+// Dipakai banner update Mac buat buka link download di browser default --
+// klik <a> biasa di dalam window Electron akan navigasi window itu sendiri
+// (bukan buka browser), makanya perlu lewat shell.openExternal via IPC.
+ipcMain.handle('open-external', async (event, url) => {
+  if (typeof url === 'string' && /^https:\/\//.test(url)) {
+    await shell.openExternal(url);
+  }
+});
+
+async function checkForUpdateMac() {
+  try {
+    const res = await fetch('https://api.github.com/repos/victivestudio-ux/picdrop-releases/releases/latest', {
+      headers: {
+        Authorization: `Bearer ${UPDATE_FEED_TOKEN}`,
+        Accept: 'application/vnd.github+json',
+      },
+    });
+    if (!res.ok) return;
+    const json = await res.json();
+    const latestVersion = String(json.tag_name || '').replace(/^v/i, '');
+    if (!latestVersion) return;
+    const currentVersion = app.getVersion();
+    if (!isNewerVersion(latestVersion, currentVersion)) return;
+    const notes = typeof json.body === 'string' && json.body.trim()
+      ? json.body.split(/\r?\n/).map((line) => line.replace(/^\s*(?:[-*]|\d+\.)\s+/, '').trim()).filter(Boolean)
+      : [];
+    for (const win of BrowserWindow.getAllWindows()) {
+      win.webContents.send('mac-update-available', {
+        version: latestVersion,
+        notes,
+        downloadUrl: 'https://picdrop.cloud',
+      });
+    }
+  } catch (err) {
+    console.error('Gagal cek update (Mac):', err);
+  }
 }
 
 function setupAutoUpdater() {
@@ -259,7 +320,11 @@ app.whenReady().then(() => {
   app.setAppUserModelId('com.picdrop.uploadassistant');
   resetAutoResendEnabledOnStartup(); // toggle "Foto Terjual Otomatis" selalu mati lagi tiap app baru dibuka
   mainWindow = createWindow(); // first window — other single-window features (auto-update popup, tethering, dst) still target this one specifically
-  setupAutoUpdater();
+  if (IS_WINDOWS) {
+    setupAutoUpdater();
+  } else {
+    setTimeout(() => { checkForUpdateMac(); }, 3000);
+  }
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) mainWindow = createWindow();
   });
@@ -647,7 +712,7 @@ ipcMain.handle('fotoyu-login', async (event, { identifier, password }) => {
 const SESSION_FILE = path.join(app.getPath('userData'), 'sessions.json');
 
 // ---- License activation ----
-const { isValidKeyFormat, parseKey, isRevokedKey, getMachineId } = require('./license.js');
+const { isValidKeyFormat, parseKey, isRevokedKey, getMachineId, getLegacyMachineId } = require('./license.js');
 const { readLicenseBackup, writeLicenseBackup, readTrialUsed, markTrialUsed } = require('./winRegistry.js');
 const LICENSE_FILE = path.join(app.getPath('userData'), 'license.json');
 
@@ -768,7 +833,31 @@ ipcMain.handle('check-license', async () => {
   if (!data || !data.key || !data.machineId) return { activated: false };
   if (!isValidKeyFormat(data.key)) return { activated: false };
   if (isRevokedKey(data.key)) return { activated: false, error: 'Kode lisensi ini sudah tidak berlaku. Silakan hubungi kami untuk kode lisensi baru.' };
-  if (data.machineId !== getMachineId()) return { activated: false, error: 'Lisensi ini terdaftar untuk perangkat lain.' };
+  // FIXED 2026-09-07: getMachineId() sekarang pakai Hardware UUID di Mac
+  // (stabil), bukan hostname (BISA BERUBAH kapan aja di Mac -- lihat
+  // komentar panjang di license.js). Lisensi yang sudah aktif SEBELUM
+  // perbaikan ini tersimpan dengan machineId skema LAMA (hostname-based)
+  // -- kalau machineId yang tersimpan itu masih cocok dengan hasil
+  // hitung ulang skema lama SAAT INI (hostname belum berubah lagi sejak
+  // update ini terpasang), migrasi diam-diam ke skema baru supaya ke
+  // depannya stabil beneran, TANPA memaksa user re-aktivasi (yang akan
+  // kena tolak server Claims karena machineId "berubah").
+  if (data.machineId !== getMachineId()) {
+    if (data.machineId === getLegacyMachineId()) {
+      const migrated = { ...data, machineId: getMachineId() };
+      try {
+        fs.writeFileSync(LICENSE_FILE, JSON.stringify(migrated), 'utf-8');
+        writeLicenseBackup(migrated);
+      } catch (e) {
+        // Gagal nulis ke disk -- tetap lanjutkan pakai data hasil migrasi
+        // di memori untuk request KALI INI, coba tulis lagi di
+        // pengecekan berikutnya.
+      }
+      data.machineId = migrated.machineId;
+    } else {
+      return { activated: false, error: 'Lisensi ini terdaftar untuk perangkat lain.' };
+    }
+  }
   if (data.expiresAt && Date.now() > data.expiresAt) {
     return { activated: false, error: 'Lisensi sudah kedaluwarsa. Masukkan kode lisensi baru untuk melanjutkan.' };
   }
@@ -1052,14 +1141,67 @@ ipcMain.handle('fotoyu-search-fototree', async (event, { query, token }) => {
   }
 });
 
+// Timeout ditambahkan (2026-09-06) -- sebelumnya fetch() di sini TIDAK
+// PUNYA batas waktu sama sekali, jadi kalau koneksi ke FotoYu macet
+// (bukan error cepat, tapi beneran nge-hang), seluruh Promise.all yang
+// menunggu request itu ikut macet TANPA BATAS -- ini kemungkinan besar
+// penyebab scan Keuangan "macet total" yang dilaporkan user, bukan
+// sekadar lambat karena banyak data. Dengan AbortController, request
+// yang macet lebih dari REQUEST_TIMEOUT_MS akan di-abort dan dihitung
+// sebagai error biasa (lalu di-retry seperti error lainnya) daripada
+// menggantung selamanya.
+const REQUEST_TIMEOUT_MS = 20000;
+
+// Batas jumlah request FotoYu yang boleh jalan BERSAMAAN di seluruh app
+// (bukan cuma per detik seperti throttleLinkRequest di bawah, tapi total
+// yang lagi "in-flight" kapan saja). Ditambahkan 2026-09-06 -- fitur
+// Keuangan (saldo + riwayat + scan per-FotoTree) menembak banyak
+// request paralel sekaligus saat halamannya dibuka, dan diduga kuat itu
+// bikin fitur LAIN yang sama sekali tidak disentuh (tabel "Penjualan
+// Terbaru" Dashboard, endpoint identik) ikut antre lama/macet bareng --
+// dikonfirmasi user: Dashboard normal, tapi Keuangan macet di saat yang
+// sama. Gate ini melindungi SEMUA request ke FotoYu di seluruh app,
+// bukan cuma yang di fitur Keuangan.
+const MAX_CONCURRENT_FOTOYU_REQUESTS = 4;
+let activeFotoyuRequests = 0;
+const fotoyuRequestWaiters = [];
+
+function acquireFotoyuSlot() {
+  if (activeFotoyuRequests < MAX_CONCURRENT_FOTOYU_REQUESTS) {
+    activeFotoyuRequests += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => fotoyuRequestWaiters.push(resolve));
+}
+
+function releaseFotoyuSlot() {
+  const next = fotoyuRequestWaiters.shift();
+  if (next) {
+    next(); // slot langsung dipakai request yang antre paling depan
+  } else {
+    activeFotoyuRequests = Math.max(0, activeFotoyuRequests - 1);
+  }
+}
+
 async function fetchWithRetry(url, options, retries = 2) {
   let lastError;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    console.log(`[fetchWithRetry] attempt ${attempt}: menunggu slot... (aktif saat ini: ${activeFotoyuRequests}, antre: ${fotoyuRequestWaiters.length})`);
+    await acquireFotoyuSlot();
+    console.log(`[fetchWithRetry] attempt ${attempt}: slot didapat, mulai fetch`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
-      return await fetch(url, options);
+      const res = await fetch(url, { ...options, signal: controller.signal });
+      console.log(`[fetchWithRetry] attempt ${attempt}: fetch SELESAI, status ${res.status}`);
+      return res;
     } catch (e) {
+      console.log(`[fetchWithRetry] attempt ${attempt}: fetch GAGAL: ${String(e.message || e)}`);
       lastError = e;
       if (attempt < retries) await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+    } finally {
+      clearTimeout(timer);
+      releaseFotoyuSlot();
     }
   }
   throw lastError;
@@ -1265,6 +1407,44 @@ ipcMain.handle('fotoyu-get-transaction-history', async (event, { token, page = 1
   }
 });
 
+// Halaman Keuangan — sama persis endpointnya dengan riwayat penjualan
+// Dashboard (payment/v5/transactions/history), TAPI tidak difilter ke
+// "Received" saja: semua transaction_type ditampilkan (Received/penjualan,
+// Withdraw/penarikan, Refund_to/refund, Purchase/pembelian,
+// Incentive/insentif), karena halaman Keuangan tujuannya melihat seluruh
+// arus kas, bukan cuma penjualan. Handler terpisah dari
+// fotoyu-get-transaction-history supaya Dashboard yang sudah jalan tidak
+// ikut berubah perilakunya.
+ipcMain.handle('fotoyu-get-finance-history', async (event, { token, page = 1, limit = 20 }) => {
+  token = String(token || '').trim();
+  console.log(`[Keuangan] fotoyu-get-finance-history: MULAI (page=${page}, limit=${limit}, token=${token ? token.slice(0, 8) + '...' : 'KOSONG'})`);
+  try {
+    const url = `${FOTOYU_API_BASE}/payment/v5/transactions/history?page=${page}&limit=${limit}&q=`;
+    console.log(`[Keuangan] fetch ke: ${url}`);
+    const res = await fetchWithRetry(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    console.log(`[Keuangan] fetch SELESAI, status: ${res.status}`);
+    const json = await res.json();
+    console.log(`[Keuangan] json SELESAI di-parse`);
+    if (!res.ok) return { ok: false, error: json.message || `Error ${res.status}` };
+    const transactions = (json.result || []).map((t) => ({
+      invoiceId: t.payment_invoice,
+      type: t.transaction_type || 'UNKNOWN',
+      username: t.collector_name,
+      amount: t.amount,
+      status: t.status,
+      date: t.transaction_date,
+    }));
+    // FotoYu tidak balikin total_pages/has_more secara eksplisit di
+    // endpoint ini (dikonfirmasi dari handler penjualan Dashboard yang
+    // sudah lama jalan) -- jadi "masih ada halaman berikutnya" ditebak
+    // dari apakah jumlah hasil = limit yang diminta (page penuh).
+    return { ok: true, transactions, hasMore: transactions.length >= limit };
+  } catch (e) {
+    console.log(`[Keuangan] ERROR: ${String(e.message || e)}`);
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
 // Beda "satuan" (1 foto spesifik) vs "paket" (buka akses ke satu
 // Event/FotoTree sekaligus, tidak terikat foto tertentu) -- HANYA bisa
 // diketahui lewat endpoint detail transaksi ini, bukan dari data foto.
@@ -1296,6 +1476,302 @@ ipcMain.handle('fotoyu-transaction-details', async (event, { paymentInvoice, tok
   } catch (e) {
     return { ok: false, error: String(e.message || e) };
   }
+});
+
+// ---------------------------------------------------------------------
+// KEUANGAN Tahap 2 — breakdown Pendapatan per FotoTree/Event.
+//
+// FotoYu tidak punya 1 endpoint yang langsung kasih "pendapatan per
+// event" -- ini dihitung dengan scan bertahap, pola yang sama dengan
+// fotoyu-top-events-by-sales dan fotoyu-tree-scan-sellers di atas:
+//   1) Ambil SEMUA transaksi dari payment/v5/transactions/history
+//      (paginated sampai habis), filter transaction_type "Received"
+//      saja -- cuma penjualan yang terkait FotoTree (Penarikan/Refund/
+//      Pembelian/Insentif tidak).
+//   2) Tiap transaksi Received: ambil detail lewat
+//      payment/v5/transactions/details buat tahu itu "paket" (buka 1
+//      FotoTree) atau "satuan" (1 foto spesifik) + content_id-nya.
+//   3) Nama FotoTree/Event:
+//      - Paket: dicoba dari field tree_name/event_name/name di item
+//        package (nama field belum 100% terverifikasi dari contoh
+//        nyata -- fallback "Tanpa FotoTree" kalau kosong semua).
+//      - Satuan: WAJIB dicari lewat content_id -> creation-details ->
+//        tags[0].name (endpoint yang sama dipakai fitur "Event
+//        Terpopuler", sudah terbukti jalan). Di-cache per content_id
+//        supaya foto yang sama tidak di-lookup berkali-kali.
+//   4) Agregasi per nama event: total Pendapatan, jumlah Satuan,
+//      jumlah Paket.
+//
+// SENGAJA BELUM ADA (tidak ditebak asal-asalan): kolom Beban/Laba-Rugi
+// (butuh field biaya/fee per transaksi yang belum ditemukan di endpoint
+// manapun yang sudah dicoba) dan split Foto vs Video (butuh field tipe
+// media yang juga belum terverifikasi ada di creation-details).
+// ---------------------------------------------------------------------
+function formatShortDate(isoDate) {
+  if (!isoDate) return 'tanggal ?';
+  try {
+    const d = new Date(isoDate);
+    return d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+  } catch (e) {
+    return 'tanggal ?';
+  }
+}
+
+const financeScanSessions = new Map(); // senderId -> { cancelled: boolean }
+function getFinanceScanSession(senderId) {
+  let s = financeScanSessions.get(senderId);
+  if (!s) { s = { cancelled: false }; financeScanSessions.set(senderId, s); }
+  return s;
+}
+
+ipcMain.handle('fotoyu-scan-finance-events-cancel', async (event) => {
+  getFinanceScanSession(event.sender.id).cancelled = true;
+  return { ok: true };
+});
+
+ipcMain.handle('fotoyu-scan-finance-events', async (event, { token, sinceDate }) => {
+  token = String(token || '').trim();
+  // sinceDate: string tanggal ISO ("2026-08-07") atau null/undefined
+  // untuk "semua riwayat" (tanpa batas). Dipakai untuk stop lebih awal
+  // (lihat catatan "early exit" di bawah) supaya scan tidak perlu baca
+  // riwayat sampai ke transaksi paling lama kalau user cuma butuh
+  // beberapa bulan terakhir.
+  const sinceMs = sinceDate ? new Date(sinceDate).getTime() : null;
+  const session = getFinanceScanSession(event.sender.id);
+  session.cancelled = false;
+
+  // Deteksi Foto vs Video -- field content_type/video_url/title ADA
+  // LANGSUNG di tiap item content[] pada response
+  // payment/v5/transactions/details (HAR-proven, dikonfirmasi dari
+  // source code NAVARA Uploader V2). Cuma berlaku untuk SATUAN (per
+  // foto/video jelas content_id-nya) -- untuk PAKET (buka 1 FotoTree
+  // sekaligus) TIDAK bisa dipecah Foto/Video: sudah dicoba mekanisme
+  // "redemption" (transaksi Purchase amount=0) ala NAVARA, tapi
+  // dikonfirmasi lewat data asli akun ini transaksi jenis "Purchase"
+  // di riwayat cuma ada 1 dari ribuan transaksi -- mekanisme itu
+  // TIDAK BERLAKU untuk data FotoYu akun ini (bukan bug, sudah
+  // dibuktikan dari histogram transaction_type asli). Paket jadi 1
+  // kolom gabungan saja.
+  function inferMediaKind(o) {
+    if (!o) return 'foto';
+    const type = typeof o.content_type === 'string' ? o.content_type.trim().toLowerCase() : '';
+    if (type === 'video' || type.includes('video')) return 'video';
+    if (type === 'photo' || type === 'image' || type.includes('image')) return 'foto';
+    const videoUrl = typeof o.video_url === 'string' ? o.video_url.trim() : '';
+    if (videoUrl) return 'video';
+    const title = typeof o.title === 'string' ? o.title.trim() : '';
+    if (/\.(mp4|mov|m4v|webm|mkv)(\?|#|$)/i.test(title)) return 'video';
+    return 'foto';
+  }
+
+  async function fetchDetail(invoiceId) {
+    try {
+      const url = `${FOTOYU_API_BASE}/payment/v5/transactions/details?payment_invoice=${encodeURIComponent(invoiceId)}`;
+      const res = await fetchWithRetry(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      if (!res.ok) return null;
+      const json = await res.json();
+      return json.result || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  try {
+    // Step 1: ambil transaksi "Received" (penjualan langsung).
+    const HISTORY_LIMIT = 100;
+    const HISTORY_PAGE_CONCURRENCY = 2;
+    const HARD_PAGE_CAP = 500; // safety valve mutlak, ~50.000 transaksi -- cuma dipakai kalau sinceDate kosong ("semua riwayat")
+    const DATE_SCOPED_PAGE_CAP = 60; // ~6.000 transaksi -- jauh lebih dari cukup untuk rentang 30/90 hari wajar
+    const effectivePageCap = sinceMs != null ? DATE_SCOPED_PAGE_CAP : HARD_PAGE_CAP;
+    let hitDateScopedCap = false;
+    const received = [];
+    let page = 1;
+    let keepGoing = true;
+    while (keepGoing && !session.cancelled && page <= effectivePageCap) {
+      const batchPages = Array.from({ length: HISTORY_PAGE_CONCURRENCY }, (_, i) => page + i);
+      const results = await Promise.all(batchPages.map(async (p) => {
+        try {
+          const url = `${FOTOYU_API_BASE}/payment/v5/transactions/history?page=${p}&limit=${HISTORY_LIMIT}&q=`;
+          const res = await fetchWithRetry(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+          const json = await res.json();
+          return { page: p, items: (res.ok && json.result) || [] };
+        } catch (e) {
+          return { page: p, items: [] };
+        }
+      }));
+      let anyShort = false;
+      // Early-exit kalau sinceDate diisi: ASUMSI endpoint ini urut dari
+      // transaksi TERBARU ke TERLAMA (belum 100% diverifikasi resmi,
+      // tapi konsisten dengan cara Dashboard menampilkan "Penjualan
+      // Terbaru" dari halaman pertama endpoint yang sama). Kalau SATU
+      // halaman penuh isinya transaksi yang semuanya lebih lama dari
+      // sinceDate, aman berhenti -- halaman berikutnya pasti lebih lama
+      // lagi. Kalau ada tanggal yang gagal di-parse, halaman itu
+      // dianggap "tidak meyakinkan" dan tidak dipakai untuk early-exit
+      // (supaya tidak salah potong data).
+      let allPagesPastCutoff = sinceMs != null;
+      results.sort((a, b) => a.page - b.page).forEach(({ items }) => {
+        if (items.length < HISTORY_LIMIT) anyShort = true;
+        if (items.length === 0) return;
+        let pagePastCutoff = sinceMs != null;
+        items.forEach((t) => {
+          const tMs = t.transaction_date ? new Date(t.transaction_date).getTime() : NaN;
+          const withinRange = sinceMs == null || (Number.isFinite(tMs) && tMs >= sinceMs);
+          if (!Number.isFinite(tMs)) pagePastCutoff = false; // tanggal tak jelas -- jangan early-exit dari halaman ini
+          else if (tMs >= sinceMs) pagePastCutoff = false; // masih ada yang dalam rentang -- belum boleh berhenti
+          if (t.transaction_type === 'Received' && withinRange) {
+            received.push({ invoiceId: t.payment_invoice, amount: t.amount || 0, date: t.transaction_date || null });
+          }
+        });
+        if (!pagePastCutoff) allPagesPastCutoff = false;
+      });
+      event.sender.send('finance-scan-progress', { phase: 'history', pagesScanned: page + HISTORY_PAGE_CONCURRENCY - 1, receivedFound: received.length });
+      if (anyShort || allPagesPastCutoff || session.cancelled) { keepGoing = false; break; }
+      page += HISTORY_PAGE_CONCURRENCY;
+      if (page > effectivePageCap) hitDateScopedCap = sinceMs != null;
+    }
+
+    if (session.cancelled) return { ok: true, events: [], cancelled: true, scannedCount: 0 };
+    if (received.length === 0) return { ok: true, events: [], cancelled: false, scannedCount: 0 };
+
+    // Step 2: detail tiap transaksi Received -> paket vs satuan, jenis
+    // media (langsung dari content_type), dan nama FotoTree (dari
+    // tags[0].name pada content item, atau tree_name pada package item
+    // -- keduanya dari response yang sama, tidak perlu request tambahan).
+    const DETAIL_CONCURRENCY = 3;
+    const detailed = [];
+    let priceDetailSample = null; // diagnostik -- struktur asli price_detail, buat kolom Beban/Laba-Rugi
+    for (let i = 0; i < received.length && !session.cancelled; i += DETAIL_CONCURRENCY) {
+      const batch = received.slice(i, i + DETAIL_CONCURRENCY);
+      const results = await Promise.all(batch.map(async (tx) => {
+        const result = await fetchDetail(tx.invoiceId);
+        if (!result) return { ...tx, isPackage: false, isContent: false, contentItems: [], packageName: null, laba: 0, beban: 0, gross: tx.amount || 0 };
+        if (!priceDetailSample && result.price_detail) priceDetailSample = result.price_detail;
+        // Beban/Laba dari price_detail (CONFIRMED 2026-09-06, dari web
+        // FotoYu "Rincian Harga" di halaman detail transaksi -- field
+        // yang sama persis ada di response API ini juga, tidak perlu
+        // request tambahan). net_creator = yang beneran diterima
+        // kreator (Laba); fotoyu_fee/platform_fee/service_fee/
+        // host_fee/tax_fee dijumlah semua jadi Beban (semua potongan).
+        const pd = result.price_detail || {};
+        const nomOf = (k) => (pd[k] && typeof pd[k].nominal === 'number' ? pd[k].nominal : 0);
+        const laba = nomOf('net_creator');
+        const beban = nomOf('fotoyu_fee') + nomOf('platform_fee') + nomOf('service_fee') + nomOf('host_fee') + nomOf('tax_fee');
+        // Pendapatan (kotor/harga jual) diambil dari price_detail juga
+        // (field 'creator', fallback 'final') -- BUKAN dari field
+        // "amount" di riwayat transaksi seperti sebelumnya. Ternyata
+        // "amount" di riwayat itu SUDAH NET (sama dengan net_creator),
+        // bukan harga jual kotor -- makanya sebelum ini kolom
+        // Pendapatan dan Laba kelihatan sama persis. Sekarang
+        // Pendapatan = Beban + Laba secara konsisten.
+        const gross = nomOf('creator') || nomOf('final') || (tx.amount || 0);
+        const invoiceTx = result.invoice_transactions || [];
+        let isPackage = false;
+        let isContent = false;
+        let packageName = null;
+        const contentItems = [];
+        invoiceTx.forEach((it) => {
+          (it.package || []).forEach((p) => {
+            isPackage = true;
+            if (!packageName) packageName = p.tree_name || p.event_name || p.name || null;
+          });
+          (it.content || []).forEach((c) => {
+            isContent = true;
+            const tags = Array.isArray(c.tags) ? c.tags : [];
+            const eventName = tags.length > 0 && typeof tags[0].name === 'string' && tags[0].name.trim()
+              ? tags[0].name.trim() : null;
+            contentItems.push({
+              contentId: c.content_id || c.creation_id || c.id || null,
+              mediaKind: inferMediaKind(c),
+              eventName,
+            });
+          });
+        });
+        return { ...tx, isPackage, isContent, contentItems, packageName, laba, beban, gross };
+      }));
+      detailed.push(...results);
+      event.sender.send('finance-scan-progress', { phase: 'details', checked: Math.min(i + DETAIL_CONCURRENCY, received.length), total: received.length });
+    }
+
+    if (session.cancelled) return { ok: true, events: [], cancelled: true, scannedCount: 0 };
+
+    // Step 3: agregasi per nama event.
+    // Transaksi TANPA nama FotoTree/Event (name null) TIDAK digabung
+    // jadi satu baris "Tanpa FotoTree" -- tiap transaksi begitu jadi
+    // baris sendiri-sendiri, supaya bisa diurutkan berdasarkan TANGGAL,
+    // bukan ditumpuk jadi satu angka besar yang gak jelas asalnya.
+    const agg = new Map(); // key -> { name, pendapatan, fotoSatuan, videoSatuan, paket, transactions, isUngrouped, latestDate }
+    function bump(name, amount, kind, invoiceId, date, contentId, laba, beban) {
+      const key = name || `TX:${invoiceId}`;
+      let e = agg.get(key);
+      if (!e) {
+        e = {
+          name: name || `${formatShortDate(date)} — ${invoiceId || 'tanpa invoice'}`,
+          pendapatan: 0, fotoSatuan: 0, videoSatuan: 0, paket: 0, laba: 0, beban: 0,
+          transactions: [], isUngrouped: !name, latestDate: date || null,
+        };
+        agg.set(key, e);
+      }
+      e.pendapatan += amount || 0;
+      e.laba += laba || 0;
+      e.beban += beban || 0;
+      if (kind === 'foto') e.fotoSatuan += 1;
+      if (kind === 'video') e.videoSatuan += 1;
+      if (kind === 'paket') e.paket += 1;
+      if (invoiceId) e.transactions.push({ invoiceId, amount: amount || 0, kind, date, contentId: contentId || null, laba: laba || 0, beban: beban || 0 });
+      if (date && (!e.latestDate || date > e.latestDate)) e.latestDate = date;
+    }
+    detailed.forEach((t) => {
+      if (t.isPackage) {
+        bump(t.packageName, t.gross, 'paket', t.invoiceId, t.date, null, t.laba, t.beban);
+      } else if (t.isContent && t.contentItems.length > 0) {
+        // Kalau 1 invoice punya beberapa content item (jarang terjadi),
+        // Pendapatan/Laba/Beban dicatat penuh di content PERTAMA saja
+        // supaya tidak dobel-hitung -- jumlah Satuan tetap dihitung per item.
+        t.contentItems.forEach((c, idx) => {
+          bump(c.eventName, idx === 0 ? t.gross : 0, c.mediaKind, t.invoiceId, t.date, c.contentId, idx === 0 ? t.laba : 0, idx === 0 ? t.beban : 0);
+        });
+      } else {
+        bump(null, t.gross, 'foto', t.invoiceId, t.date, null, t.laba, t.beban);
+      }
+    });
+
+    // Grup ber-FotoTree diurutkan Pendapatan terbesar dulu; transaksi
+    // ungrouped ditaruh SETELAHNYA, diurutkan tanggal terbaru dulu.
+    const grouped = Array.from(agg.values()).filter((e) => !e.isUngrouped).sort((a, b) => b.pendapatan - a.pendapatan);
+    const ungrouped = Array.from(agg.values()).filter((e) => e.isUngrouped).sort((a, b) => (b.latestDate || '').localeCompare(a.latestDate || ''));
+    const events = [...grouped, ...ungrouped];
+    return { ok: true, events, cancelled: false, scannedCount: detailed.length, dateCapHit: hitDateScopedCap, priceDetailSample };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+// ---- Finance events scan result persistence (avoid rescanning every app launch) ----
+const FINANCE_EVENTS_SCAN_FILE = path.join(app.getPath('userData'), 'finance-events-scan.json');
+
+function readFinanceEventsScanFile() {
+  try {
+    if (!fs.existsSync(FINANCE_EVENTS_SCAN_FILE)) return {};
+    return JSON.parse(fs.readFileSync(FINANCE_EVENTS_SCAN_FILE, 'utf-8'));
+  } catch (e) {
+    return {};
+  }
+}
+
+ipcMain.handle('save-finance-events-scan', async (event, { username, events, scannedCount, rangeLabel }) => {
+  try {
+    const data = readFinanceEventsScanFile();
+    data[username] = { events, scannedCount, rangeLabel: rangeLabel || 'Semua riwayat', scannedAt: Date.now() };
+    fs.writeFileSync(FINANCE_EVENTS_SCAN_FILE, JSON.stringify(data), 'utf-8');
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+ipcMain.handle('load-finance-events-scan', async (event, username) => {
+  const data = readFinanceEventsScanFile();
+  return data[username] || null;
 });
 
 // Riwayat scan breakdown "Terjual" Multi-Akun -- pola sama persis dengan
@@ -1560,6 +2036,61 @@ function getTreeScanSession(senderId) {
   if (!s) { s = { cancelled: false }; treeScanSessions.set(senderId, s); }
   return s;
 }
+
+// Galeri foto per FotoTree/Event untuk halaman Keuangan -- klik baris di
+// tabel "Ringkasan per FotoTree/Event" buka semua foto di FotoTree itu.
+// Pakai endpoint tree/v1/leaves yang sama dengan fitur Tree Analyzer
+// (fotoyu-tree-scan-sellers di bawah, sudah terbukti jalan) -- tiap
+// leaf punya `.url`, tapi 1 foto bisa muncul berkali-kali (sekali per
+// pembeli), jadi di-dedup di sini supaya galeri tidak menampilkan foto
+// yang sama berulang-ulang.
+ipcMain.handle('fotoyu-get-tree-gallery', async (event, { treeId, token }) => {
+  try {
+    const LIMIT = 100;
+    const PAGE_CONCURRENCY = 4;
+    const HARD_PAGE_CAP = 40; // ~4.000 leaf -- cukup generus, safety valve
+    const seenUrls = new Set();
+    const photos = [];
+    let sampleLeafKeys = null; // diagnostik -- field asli 1 leaf, buat cek nama field content_id yang benar
+    let pageNum = 1;
+    let keepGoing = true;
+    while (keepGoing && pageNum <= HARD_PAGE_CAP) {
+      const batchPages = Array.from({ length: PAGE_CONCURRENCY }, (_, i) => pageNum + i);
+      const results = await Promise.all(batchPages.map(async (p) => {
+        try {
+          const url = `${FOTOYU_API_BASE}/tree/v1/leaves?page=${p}&limit=${LIMIT}&tree_id=${encodeURIComponent(treeId)}`;
+          const res = await fetchWithRetry(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+          if (!res.ok) return { page: p, items: [] };
+          const json = await res.json();
+          return { page: p, items: json.result || [] };
+        } catch (e) {
+          return { page: p, items: [] };
+        }
+      }));
+      let anyEmpty = false;
+      results.sort((a, b) => a.page - b.page).forEach(({ items }) => {
+        if (items.length === 0) { anyEmpty = true; return; }
+        items.forEach((leaf) => {
+          if (!sampleLeafKeys) sampleLeafKeys = Object.keys(leaf);
+          if (!leaf.url || seenUrls.has(leaf.url)) return;
+          seenUrls.add(leaf.url);
+          // KONFIRMASI dari sample raw field (2026-09-06): leaf tidak
+          // punya field content_id sama sekali -- field yang ada adalah
+          // `post_id` (dan `leaf_id`, tapi itu ID record akses/tampilan
+          // leaf-nya sendiri, bukan ID kontennya). post_id yang dipakai
+          // sebagai contentId di sini.
+          const contentId = leaf.post_id != null ? leaf.post_id : (leaf.content_id || leaf.creation_id || leaf.id || null);
+          photos.push({ url: leaf.url, contentId: contentId != null ? String(contentId) : null });
+        });
+      });
+      if (anyEmpty) { keepGoing = false; break; }
+      pageNum += PAGE_CONCURRENCY;
+    }
+    return { ok: true, photos, sampleLeafKeys };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+});
 
 ipcMain.handle('fotoyu-tree-scan-cancel', async (event) => {
   getTreeScanSession(event.sender.id).cancelled = true;

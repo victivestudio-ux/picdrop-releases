@@ -152,6 +152,10 @@ navItems.forEach((btn) => {
     if (btn.dataset.page === 'multiaccount') {
       loadMultiAccountDashboard();
     }
+    if (btn.dataset.page === 'finance') {
+      loadFinanceBalance();
+      loadFinanceEventsScanCached();
+    }
   });
 });
 
@@ -772,8 +776,7 @@ document.getElementById('pickMediaBtn')?.addEventListener('click', async () => {
   const dropzone = document.getElementById('folderDropzone');
   if (display) display.textContent = `${files.length} file dipilih manual`;
   if (dropzone) dropzone.classList.add('has-folder');
-  document.getElementById('scanMeta').textContent = formatDurationEstimate(files.length);
-  updateFilesReadyUI(files.length);
+  document.getElementById('scanMeta').textContent = formatDurationEstimate(files.length);  updateFilesReadyUI(files.length);
 
   // Preview EXIF date dari file pertama, sama seperti mode folder.
   if (!document.getElementById('customDate')?.checked) {
@@ -783,6 +786,19 @@ document.getElementById('pickMediaBtn')?.addEventListener('click', async () => {
       document.getElementById('uploadDate').value = d.toISOString().slice(0, 10);
       document.getElementById('uploadTime').value = d.toTimeString().slice(0, 5);
     }
+  }
+});
+
+// Buka jendela Picdrop kedua — upload/tethering/tree-scan 2+ folder sekaligus
+// secara paralel, jendela baru adalah instance app penuh dengan state
+// sendiri untuk fitur-fitur itu (lihat uploadSessions/tetheringSessions/
+// treeScanSessions per-window di main.js). Dibatasi maksimal 2 jendela
+// tambahan (total maksimal 3 jendela) — main.js yang menegakkan batas ini
+// dan mengembalikan { ok:false, error } kalau sudah penuh.
+document.getElementById('openNewWindowBtn')?.addEventListener('click', async () => {
+  const res = await window.api.openNewWindow();
+  if (res && res.ok === false) {
+    alert(res.error || 'Tidak bisa membuka jendela baru.');
   }
 });
 
@@ -1431,6 +1447,8 @@ async function fetchAllCreationsForDate(date, token, filter, onBatch) {
 }
 
 let analyticsLoadedPhotos = [];
+let analyticsEditSelectedTagId = null;
+let analyticsEditFototreeSearchTimer = null;
 
 async function loadAnalyticsPage() {
   const token = document.getElementById('apiToken')?.value || '';
@@ -1618,6 +1636,171 @@ function updateAnalyticsEditBar() {
     chatBtn.style.opacity = soldSelectedCount === 0 ? '0.5' : '1';
     chatBtn.style.cursor = soldSelectedCount === 0 ? 'not-allowed' : 'pointer';
   }
+}
+
+// Modal Edit Konten massal — ubah harga dan/atau pindah FotoTree untuk
+// beberapa foto terpilih sekaligus. FUNGSI INI SEMPAT HILANG dari build
+// general (masih ada di build pribadi, yang basisnya general v0.1.85) —
+// diporting balik 2026-09-02. Hilangnya fungsi ini yang sebelumnya bikin
+// baris addEventListener('click', openAnalyticsEditModal) di
+// ensureAnalyticsEditBar() throw ReferenceError begitu bar itu dibuat,
+// yang otomatis membatalkan baris SETELAHNYA juga (listener Chat Massal) —
+// makanya dua tombol itu sama-sama tidak merespons klik sebelum fix ini.
+function openAnalyticsEditModal() {
+  const ids = Array.from(analyticsSelectedIds);
+  if (ids.length === 0) return;
+  analyticsEditSelectedTagId = null;
+
+  let overlay = document.getElementById('analyticsEditOverlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'analyticsEditOverlay';
+    overlay.className = 'gallery-overlay';
+    document.body.appendChild(overlay);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) overlay.classList.remove('open');
+    });
+  }
+  overlay.innerHTML = `
+    <div class="gallery-card photo-detail-card" style="max-width:440px;">
+      <div class="gallery-header">
+        <h3>Edit ${ids.length.toLocaleString('id-ID')} Foto</h3>
+        <button class="gallery-close" id="analyticsEditCloseBtn">✕</button>
+      </div>
+      <div style="padding:16px; display:flex; flex-direction:column; gap:16px;">
+        <div>
+          <label style="display:block; font-size:12.5px; margin-bottom:6px; color:var(--text-secondary, #9aa0ac);">Harga baru (kosongkan jika tidak diubah)</label>
+          <input type="number" id="analyticsEditPriceInput" placeholder="cth. 25000" style="width:100%; padding:9px 12px; border-radius:8px; border:1px solid var(--border, #2a2a35); background:var(--bg-soft, #12121a); color:inherit;" />
+        </div>
+        <div style="position:relative;">
+          <label style="display:block; font-size:12.5px; margin-bottom:6px; color:var(--text-secondary, #9aa0ac);">Pindah ke FotoTree (kosongkan jika tidak diubah)</label>
+          <input type="text" id="analyticsEditFototreeInput" placeholder="Ketik nama event/FotoTree..." style="width:100%; padding:9px 12px; border-radius:8px; border:1px solid var(--border, #2a2a35); background:var(--bg-soft, #12121a); color:inherit;" />
+          <div id="analyticsEditFototreeSuggestions" class="suggestions-box" style="position:absolute; top:100%; left:0; right:0; z-index:20; max-height:220px; overflow-y:auto;"></div>
+        </div>
+        <div id="analyticsEditStatus" style="font-size:12.5px; color:var(--text-secondary, #9aa0ac);"></div>
+        <button id="analyticsEditApplyBtn" class="btn btn-primary" style="width:100%;">Terapkan ke ${ids.length.toLocaleString('id-ID')} Foto</button>
+      </div>
+    </div>
+  `;
+  overlay.classList.add('open');
+  document.getElementById('analyticsEditCloseBtn').addEventListener('click', () => overlay.classList.remove('open'));
+
+  const fototreeInput = document.getElementById('analyticsEditFototreeInput');
+  const suggestionsBox = document.getElementById('analyticsEditFototreeSuggestions');
+
+  // Jalankan pencarian dengan query apa pun (termasuk kosong — backend
+  // FotoYu mengembalikan daftar FotoTree milik akun ini kalau name= kosong,
+  // jadi begitu field difokus langsung muncul semua rekomendasi, sama
+  // seperti live dari web FotoYu, bukan nunggu ketik dulu).
+  function runFototreeSearch(q) {
+    clearTimeout(analyticsEditFototreeSearchTimer);
+    suggestionsBox.innerHTML = '<div class="suggestions-empty">Mencari…</div>';
+    suggestionsBox.classList.add('open');
+    analyticsEditFototreeSearchTimer = setTimeout(async () => {
+      const token = document.getElementById('apiToken')?.value || '';
+      const res = await window.api.fotoyuSearchFototree(q, token);
+      suggestionsBox.innerHTML = '';
+      if (!res.ok) {
+        const err = document.createElement('div');
+        err.className = 'suggestions-empty';
+        err.textContent = res.error;
+        suggestionsBox.appendChild(err);
+        return;
+      }
+      if (res.items.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'suggestions-empty';
+        empty.textContent = 'Tidak ada FotoTree yang cocok.';
+        suggestionsBox.appendChild(empty);
+        return;
+      }
+      res.items.forEach((item) => {
+        const el = document.createElement('div');
+        el.className = 'suggestion-item';
+        el.textContent = `${item.name}${item.location ? ` — ${item.location.name}` : ''}`;
+        el.addEventListener('click', () => {
+          analyticsEditSelectedTagId = item.tag_id || item.id;
+          fototreeInput.value = item.name;
+          suggestionsBox.classList.remove('open');
+          suggestionsBox.innerHTML = '';
+        });
+        suggestionsBox.appendChild(el);
+      });
+    }, 300);
+  }
+
+  fototreeInput.addEventListener('focus', () => {
+    if (suggestionsBox.classList.contains('open')) return; // sudah terbuka, jangan re-fetch
+    runFototreeSearch(fototreeInput.value.trim());
+  });
+  fototreeInput.addEventListener('input', () => {
+    analyticsEditSelectedTagId = null;
+    runFototreeSearch(fototreeInput.value.trim());
+  });
+
+  document.getElementById('analyticsEditApplyBtn').addEventListener('click', async () => {
+    const statusEl = document.getElementById('analyticsEditStatus');
+    const priceVal = document.getElementById('analyticsEditPriceInput').value.trim();
+    const applyBtn = document.getElementById('analyticsEditApplyBtn');
+
+    if (!priceVal && !analyticsEditSelectedTagId) {
+      statusEl.textContent = 'Isi harga baru dan/atau pilih FotoTree tujuan dulu.';
+      statusEl.style.color = 'var(--red, #ef4444)';
+      return;
+    }
+    if (fototreeInput.value.trim() && !analyticsEditSelectedTagId) {
+      statusEl.textContent = 'Pilih salah satu FotoTree dari daftar saran, bukan cuma ketik nama.';
+      statusEl.style.color = 'var(--red, #ef4444)';
+      return;
+    }
+
+    applyBtn.disabled = true;
+    statusEl.textContent = '';
+
+    let elapsedSec = 0;
+    applyBtn.textContent = `Menerapkan… (${elapsedSec}dtk)`;
+    const tickTimer = setInterval(() => {
+      elapsedSec++;
+      applyBtn.textContent = `Menerapkan… (${elapsedSec}dtk)`;
+      if (elapsedSec === 10) {
+        statusEl.textContent = `Masih diproses server FotoYu untuk ${ids.length.toLocaleString('id-ID')} foto${analyticsEditSelectedTagId ? ' (termasuk pindah FotoTree, biasanya lebih lama)' : ''}. Mohon tunggu, jangan tutup jendela ini.`;
+        statusEl.style.color = 'var(--text-secondary, #9aa0ac)';
+      }
+    }, 1000);
+
+    const token = document.getElementById('apiToken')?.value || '';
+    const currencyId = document.getElementById('currencyId')?.value || '';
+    const res = await window.api.fotoyuUpdateCreationsBulk(ids, {
+      price: priceVal || undefined,
+      tagId: analyticsEditSelectedTagId || undefined,
+      currencyId,
+    }, token);
+    clearInterval(tickTimer);
+
+    if (!res.ok) {
+      statusEl.textContent = `Gagal: ${res.error || 'error tidak diketahui'}`;
+      statusEl.style.color = 'var(--red, #ef4444)';
+      applyBtn.disabled = false;
+      applyBtn.textContent = `Terapkan ke ${ids.length.toLocaleString('id-ID')} Foto`;
+      return;
+    }
+
+    // Update data lokal supaya grid & kartu statistik langsung mencerminkan
+    // perubahan tanpa perlu reload tanggal dari server.
+    const idSet = new Set(ids);
+    analyticsLoadedPhotos.forEach((p) => {
+      if (!idSet.has(p.content_id)) return;
+      if (priceVal) p.price = parseInt(priceVal, 10);
+    });
+
+    statusEl.textContent = 'Berhasil diterapkan.';
+    statusEl.style.color = 'var(--green, #22c55e)';
+    setTimeout(() => {
+      overlay.classList.remove('open');
+      analyticsSelectedIds.clear();
+      renderFilteredAnalyticsPhotos(analyticsCurrentFilteredPhotos);
+    }, 700);
+  });
 }
 
 // Modal Chat Massal — kirim pesan template yang sama ke semua pembeli dari
@@ -2382,48 +2565,10 @@ function renderAccountProfileCard() {
       if (followingEl) followingEl.textContent = socialRes.followingCount.toLocaleString('id-ID');
     });
   });
-
-  window.api.fotoyuGetBalance(active.token).then((res) => {
-    if (!res.ok) return;
-    const total = res.balance + res.pendingBalance + res.excessBalance;
-    // Nilai asli disimpan di dataset, tapi teks yang tampil tetap
-    // "••••••" sampai user klik tombol mata — biar aman kalau lagi
-    // screen-share/screenshot.
-    const totalEl = document.getElementById('accountBalanceTotal');
-    const activeEl = document.getElementById('accountBalanceActive');
-    const pendingEl = document.getElementById('accountBalancePending');
-    totalEl.dataset.value = formatRupiah(total);
-    activeEl.dataset.value = formatRupiah(res.balance);
-    pendingEl.dataset.value = formatRupiah(res.pendingBalance);
-    if (document.getElementById('accountBalanceRevealBtn')?.dataset.revealed === '1') {
-      totalEl.textContent = totalEl.dataset.value;
-      activeEl.textContent = activeEl.dataset.value;
-      pendingEl.textContent = pendingEl.dataset.value;
-    }
-  });
+  // Saldo dipindah ke halaman Keuangan (lihat loadFinanceBalance) --
+  // dulu di sini juga ditampilkan tapi sekarang jadi duplikat, jadi
+  // dihapus dari Analisis Akun.
 }
-
-document.getElementById('accountBalanceRevealBtn')?.addEventListener('click', function () {
-  const totalEl = document.getElementById('accountBalanceTotal');
-  const activeEl = document.getElementById('accountBalanceActive');
-  const pendingEl = document.getElementById('accountBalancePending');
-  const revealed = this.dataset.revealed === '1';
-  if (revealed) {
-    totalEl.textContent = '••••••••';
-    activeEl.textContent = '••••••';
-    pendingEl.textContent = '••••••';
-    this.textContent = '👁';
-    this.title = 'Tampilkan saldo';
-    this.dataset.revealed = '0';
-  } else {
-    totalEl.textContent = totalEl.dataset.value || '••••••••';
-    activeEl.textContent = activeEl.dataset.value || '••••••';
-    pendingEl.textContent = pendingEl.dataset.value || '••••••';
-    this.textContent = '🙈';
-    this.title = 'Sembunyikan saldo';
-    this.dataset.revealed = '1';
-  }
-});
 
 renderAccounts();
 renderSidebarAccountChip();
@@ -3038,7 +3183,7 @@ const LANG_STORAGE_KEY = 'picdrop-lang-choice';
 const TRANSLATIONS = {
   id: {
     nav_upload: 'Upload', nav_tethering: 'Tethering', nav_dashboard: 'Dashboard',
-    nav_tree: 'Analisa Event', nav_analytics: 'Analisis Akun', nav_accounts: 'Accounts',
+    nav_tree: 'Analisa Event', nav_analytics: 'Analisis Akun', nav_finance: 'Keuangan', nav_accounts: 'Accounts',
     nav_settings: 'Settings', nav_guide: 'Panduan',
     title_dashboard: 'Dashboard', title_upload: 'Upload Karyamu',
     title_tethering: 'Tethering Auto-Upload', title_tree: 'Analisa Event',
@@ -3047,7 +3192,7 @@ const TRANSLATIONS = {
   },
   en: {
     nav_upload: 'Upload', nav_tethering: 'Tethering', nav_dashboard: 'Dashboard',
-    nav_tree: 'Event Analysis', nav_analytics: 'Account Analysis', nav_accounts: 'Accounts',
+    nav_tree: 'Event Analysis', nav_analytics: 'Account Analysis', nav_finance: 'Finance', nav_accounts: 'Accounts',
     nav_settings: 'Settings', nav_guide: 'Guide',
     title_dashboard: 'Dashboard', title_upload: 'Upload Your Work',
     title_tethering: 'Tethering Auto-Upload', title_tree: 'Event Analysis',
@@ -3129,6 +3274,334 @@ document.getElementById('dashboardSalesRevealBtn')?.addEventListener('click', fu
 });
 
 loadDashboardSales();
+
+// =====================================================================
+// KEUANGAN — saldo + riwayat SEMUA transaksi (bukan cuma penjualan).
+// Tahap 1: saldo (endpoint sama dengan Analisis Akun) + tabel riwayat
+// transaksi dengan pagination. Breakdown per FotoTree/Event (laba-rugi
+// per event) BELUM ada di tahap ini -- itu perlu fetch detail per
+// transaksi satu-satu (fotoyu-transaction-details) untuk tahu FotoTree
+// mana yang terkait, jadi disengaja ditunda ke tahap berikutnya supaya
+// tidak kena rate-limit kalau riwayatnya panjang.
+// =====================================================================
+let financeBalanceRevealed = false;
+
+const FINANCE_TYPE_LABELS = {
+  Received: 'Penjualan',
+  Withdraw: 'Penarikan',
+  Refund_to: 'Refund',
+  Purchase: 'Pembelian',
+  Incentive: 'Insentif',
+  UNKNOWN: 'Lainnya',
+};
+
+function financeActiveToken() {
+  return document.getElementById('apiToken')?.value || '';
+}
+
+function loadFinanceBalance() {
+  const token = financeActiveToken();
+  if (!token) return;
+  window.api.fotoyuGetBalance(token).then((res) => {
+    if (!res.ok) return;
+    const total = res.balance + res.pendingBalance + res.excessBalance;
+    const totalEl = document.getElementById('financeBalanceTotal');
+    const activeEl = document.getElementById('financeBalanceActive');
+    const pendingEl = document.getElementById('financeBalancePending');
+    const excessEl = document.getElementById('financeBalanceExcess');
+    if (!totalEl || !activeEl || !pendingEl || !excessEl) return;
+    totalEl.dataset.value = formatRupiah(total);
+    activeEl.dataset.value = formatRupiah(res.balance);
+    pendingEl.dataset.value = formatRupiah(res.pendingBalance);
+    excessEl.dataset.value = formatRupiah(res.excessBalance);
+    if (financeBalanceRevealed) {
+      totalEl.textContent = totalEl.dataset.value;
+      activeEl.textContent = activeEl.dataset.value;
+      pendingEl.textContent = pendingEl.dataset.value;
+      excessEl.textContent = excessEl.dataset.value;
+    }
+  }).catch((e) => {
+    // Pengaman: kalau ada bridge window.api.* yang ternyata tidak ada
+    // (misalnya preload.js belum ke-update), ini dulu bikin tampilan
+    // diam selamanya tanpa pesan apapun -- sekarang minimal kelihatan
+    // di console, tidak menggantung diam-diam.
+    console.error('[Keuangan] loadFinanceBalance gagal:', e);
+  });
+}
+
+document.getElementById('financeRefreshBtn')?.addEventListener('click', () => {
+  loadFinanceBalance();
+});
+
+document.getElementById('financeBalanceRevealBtn')?.addEventListener('click', function () {
+  financeBalanceRevealed = !financeBalanceRevealed;
+  this.textContent = financeBalanceRevealed ? '🙈' : '👁';
+  this.title = financeBalanceRevealed ? 'Sembunyikan saldo' : 'Tampilkan saldo';
+  ['financeBalanceTotal', 'financeBalanceActive', 'financeBalancePending', 'financeBalanceExcess'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = financeBalanceRevealed ? (el.dataset.value || '') : '••••••';
+  });
+});
+
+// ---------------------------------------------------------------------
+// KEUANGAN Tahap 2 — Ringkasan per FotoTree/Event.
+// Scan bisa lama (baca komentar main.js), jadi hasil terakhir disimpan
+// lokal (finance-events-scan.json, keyed per username) supaya buka
+// halaman Keuangan lagi tidak perlu scan ulang -- user klik "Scan Semua
+// Riwayat" secara sadar kalau mau data terbaru.
+// ---------------------------------------------------------------------
+let financeEventsData = [];
+let financeEventsRevealed = false;
+let financeEventsScanning = false;
+let financeEventsFilterText = '';
+
+function financeActiveUsername() {
+  const active = accounts.find((a) => a.active);
+  return active ? active.username : null;
+}
+
+function financeEventsRangeLabel() {
+  const select = document.getElementById('financeEventsRangeSelect');
+  const val = select ? select.value : '30';
+  if (val === 'all') return 'Semua riwayat';
+  return `${val} hari terakhir`;
+}
+
+function financeEventsSinceDate() {
+  const select = document.getElementById('financeEventsRangeSelect');
+  const val = select ? select.value : '30';
+  if (val === 'all') return null;
+  const days = parseInt(val, 10) || 30;
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  return d.toISOString();
+}
+
+function renderFinanceEventsTable() {
+  const body = document.getElementById('financeEventsTableBody');
+  if (!body) return;
+  const filter = financeEventsFilterText.trim().toLowerCase();
+  const filtered = filter
+    ? financeEventsData.filter((e) => e.name.toLowerCase().includes(filter))
+    : financeEventsData;
+  if (financeEventsData.length === 0) {
+    body.innerHTML = '<tr><td colspan="6" class="hint-text" style="padding:16px;">Belum pernah di-scan. Pilih rentang lalu klik "Scan".</td></tr>';
+    return;
+  }
+  if (filtered.length === 0) {
+    body.innerHTML = '<tr><td colspan="6" class="hint-text" style="padding:16px;">Tidak ada FotoTree/Event yang cocok dengan pencarian.</td></tr>';
+    return;
+  }
+  body.innerHTML = filtered.map((e, idx) => {
+    const pendapatanHtml = financeEventsRevealed
+      ? formatRupiah(e.pendapatan)
+      : `<span class="sales-price-masked">${'•'.repeat(6)}</span>`;
+    return `
+      <tr>
+        <td>${e.name}</td>
+        <td>${pendapatanHtml}</td>
+        <td>${(e.fotoSatuan || 0).toLocaleString('id-ID')}</td>
+        <td>${(e.videoSatuan || 0).toLocaleString('id-ID')}</td>
+        <td>${(e.paket || 0).toLocaleString('id-ID')}</td>
+        <td style="text-align:right;">
+          <button class="btn btn-sm finance-export-csv-btn" data-event-name="${e.name.replace(/"/g, '&quot;')}" title="Export CSV">⬇ CSV</button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+// Export CSV per baris FotoTree/Event -- isinya daftar transaksi mentah
+// (invoice, tanggal, jumlah, jenis) yang jadi dasar angka Pendapatan di
+// baris itu, supaya bisa dicocokkan manual dengan riwayat asli di FotoYu
+// kalau perlu. Dibuat langsung di renderer (Blob + link download),
+// tidak perlu lewat main.js.
+function exportFinanceEventCsv(eventName) {
+  const ev = financeEventsData.find((e) => e.name === eventName);
+  if (!ev) return;
+  const rows = [['Invoice ID', 'Jenis', 'Jumlah', 'Tanggal']];
+  (ev.transactions || []).forEach((t) => {
+    const jenisLabel = t.kind === 'video' ? 'Video Satuan' : t.kind === 'paket' ? 'Paket' : 'Foto Satuan';
+    const tanggal = t.date ? new Date(t.date).toISOString() : '';
+    rows.push([t.invoiceId || '', jenisLabel, t.amount || 0, tanggal]);
+  });
+  const csv = rows.map((r) => r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const safeName = eventName.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+  a.href = url;
+  a.download = `keuangan-${safeName}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+document.getElementById('financeEventsTableBody')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('.finance-export-csv-btn');
+  if (!btn) return;
+  exportFinanceEventCsv(btn.dataset.eventName);
+});
+
+document.getElementById('financeEventsRevealBtn')?.addEventListener('click', function () {
+  financeEventsRevealed = !financeEventsRevealed;
+  this.textContent = financeEventsRevealed ? '🙈' : '👁';
+  this.title = financeEventsRevealed ? 'Sembunyikan jumlah' : 'Tampilkan jumlah';
+  renderFinanceEventsTable();
+});
+
+// Live search FotoTree (sama persis polanya dengan #fototree di halaman
+// Upload) -- ketik nama, debounce 350ms, tampilkan dropdown hasil ASLI
+// dari FotoYu (bukan cuma nyaring dari data yang sudah di-scan). Pilih
+// salah satu untuk nyaring tabel hasil ke FotoTree itu saja.
+let financeTreeSearchTimer = null;
+const financeTreeInput = document.getElementById('financeEventsTreeInput');
+const financeTreeSuggestions = document.getElementById('financeEventsTreeSuggestions');
+
+financeTreeInput?.addEventListener('input', () => {
+  const q = financeTreeInput.value.trim();
+  financeEventsFilterText = q; // ketik bebas juga langsung nyaring tabel (tanpa perlu pilih dari dropdown)
+  renderFinanceEventsTable();
+  clearTimeout(financeTreeSearchTimer);
+
+  if (q.length < 3) {
+    financeTreeSuggestions.classList.remove('open');
+    financeTreeSuggestions.innerHTML = '';
+    return;
+  }
+
+  financeTreeSuggestions.innerHTML = '<div class="suggestions-empty">Mencari…</div>';
+  financeTreeSuggestions.classList.add('open');
+
+  financeTreeSearchTimer = setTimeout(async () => {
+    const token = financeActiveToken();
+    const res = await window.api.fotoyuSearchFototree(q, token);
+    financeTreeSuggestions.innerHTML = '';
+    if (!res.ok) {
+      const err = document.createElement('div');
+      err.className = 'suggestions-empty';
+      err.textContent = res.error;
+      financeTreeSuggestions.appendChild(err);
+      return;
+    }
+    if (res.items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'suggestions-empty';
+      empty.textContent = 'Tidak ada FotoTree yang cocok.';
+      financeTreeSuggestions.appendChild(empty);
+      return;
+    }
+    res.items.forEach((item) => {
+      const el = document.createElement('div');
+      el.className = 'suggestion-item';
+      el.innerHTML = `<span>${item.name}</span><span class="sug-count">${(item.location && item.location.name) || ''}</span>`;
+      el.addEventListener('click', () => {
+        financeTreeInput.value = item.name;
+        financeEventsFilterText = item.name;
+        financeTreeSuggestions.classList.remove('open');
+        renderFinanceEventsTable();
+      });
+      financeTreeSuggestions.appendChild(el);
+    });
+  }, 350);
+});
+
+document.addEventListener('click', (e) => {
+  if (financeTreeInput && financeTreeSuggestions && !financeTreeInput.contains(e.target) && !financeTreeSuggestions.contains(e.target)) {
+    financeTreeSuggestions.classList.remove('open');
+  }
+});
+
+// Tombol "Scan" di panel FotoTree: kalau belum ada hasil scan sama
+// sekali, jalankan scan dulu (pakai rentang yang lagi dipilih di kiri),
+// baru nyaring ke FotoTree yang diketik/pilih. Kalau sudah ada data,
+// tinggal nyaring -- tidak perlu scan ulang.
+document.getElementById('financeEventsTreeScanBtn')?.addEventListener('click', async () => {
+  if (financeEventsData.length === 0) {
+    document.getElementById('financeEventsScanBtn')?.click();
+  } else {
+    renderFinanceEventsTable();
+  }
+});
+
+async function loadFinanceEventsScanCached() {
+  const username = financeActiveUsername();
+  if (!username) return;
+  const cached = await window.api.loadFinanceEventsScan(username).catch(() => null);
+  if (cached && Array.isArray(cached.events)) {
+    financeEventsData = cached.events;
+    renderFinanceEventsTable();
+    const status = document.getElementById('financeEventsStatus');
+    if (status) {
+      const when = cached.scannedAt ? new Date(cached.scannedAt).toLocaleString('id-ID') : '';
+      status.textContent = `Terakhir di-scan (${cached.rangeLabel || 'Semua riwayat'}): ${when} — ${cached.scannedCount || 0} transaksi`;
+    }
+  }
+}
+
+function setFinanceEventsScanningUi(scanning) {
+  financeEventsScanning = scanning;
+  const scanBtn = document.getElementById('financeEventsScanBtn');
+  const cancelBtn = document.getElementById('financeEventsCancelBtn');
+  if (scanBtn) scanBtn.disabled = scanning;
+  if (cancelBtn) cancelBtn.style.display = scanning ? '' : 'none';
+}
+
+window.api.onFinanceScanProgress?.((data) => {
+  const status = document.getElementById('financeEventsStatus');
+  if (!status) return;
+  if (data.phase === 'history') {
+    status.textContent = `Memindai riwayat transaksi... halaman ${data.pagesScanned} (${data.receivedFound} penjualan ditemukan)`;
+  } else if (data.phase === 'details') {
+    status.textContent = `Membaca detail transaksi... ${data.checked}/${data.total}`;
+  } else if (data.phase === 'events') {
+    status.textContent = `Mencocokkan FotoTree/Event... ${data.checked}/${data.total}`;
+  }
+});
+
+document.getElementById('financeEventsScanBtn')?.addEventListener('click', async () => {
+  const token = financeActiveToken();
+  const username = financeActiveUsername();
+  const status = document.getElementById('financeEventsStatus');
+  if (!token) {
+    if (status) status.textContent = 'Login FotoYu dulu untuk scan Keuangan.';
+    return;
+  }
+  const sinceDate = financeEventsSinceDate();
+  const rangeLabel = financeEventsRangeLabel();
+  setFinanceEventsScanningUi(true);
+  if (status) status.textContent = `Memulai scan (${rangeLabel})...`;
+  const res = await window.api.fotoyuScanFinanceEvents(token, sinceDate).catch((e) => ({ ok: false, error: String(e.message || e) }));
+  setFinanceEventsScanningUi(false);
+  if (!res.ok) {
+    if (status) status.textContent = `Gagal scan: ${res.error}`;
+    return;
+  }
+  if (res.cancelled) {
+    if (status) status.textContent = 'Scan dibatalkan.';
+    return;
+  }
+  financeEventsData = res.events;
+  renderFinanceEventsTable();
+  if (status) {
+    if (res.dateCapHit) {
+      status.textContent = `Scan berhenti di batas aman (${rangeLabel}) — hasil bisa TIDAK LENGKAP. ${res.scannedCount} transaksi diperiksa. Coba rentang lebih pendek, atau kabari kalau ini sering terjadi.`;
+    } else {
+      status.textContent = `Scan selesai (${rangeLabel}) — ${res.scannedCount} transaksi diperiksa.`;
+    }
+  }
+  if (username) {
+    window.api.saveFinanceEventsScan(username, res.events, res.scannedCount, rangeLabel).catch(() => {});
+  }
+});
+
+document.getElementById('financeEventsCancelBtn')?.addEventListener('click', () => {
+  window.api.fotoyuScanFinanceEventsCancel().catch(() => {});
+  const status = document.getElementById('financeEventsStatus');
+  if (status) status.textContent = 'Membatalkan...';
+});
 
 // =====================================================================
 // FOTO TERJUAL — "Kirim Hires" (auto-resend sold photos, added 2026-08-16)
@@ -3775,13 +4248,24 @@ async function loadAutoResendSettingsUI() {
 }
 
 document.getElementById('autoResendEnabledToggle')?.addEventListener('change', async (e) => {
+  try {
   autoResendSettings.enabled = e.target.checked;
+  window.api.logResendDebug?.('[autoResendToggle] berubah', { enabled: autoResendSettings.enabled, folderPath: autoResendSettings.folderPath });
   if (autoResendSettings.enabled && !autoResendSettings.folderPath) {
     showStyledAlert('Pilih folder dulu', 'Aktifkan setelah memilih folder arsip di bawah — kalau tidak, sistem tidak tahu harus cari file di mana.');
   }
   window.api.saveAutoResendSettings(autoResendSettings);
+  window.api.logResendDebug?.('[autoResendToggle] tepat sebelum cek kondisi sweep', { enabled: autoResendSettings.enabled, folderPath: autoResendSettings.folderPath, kondisiTerpenuhi: !!(autoResendSettings.enabled && autoResendSettings.folderPath) });
   if (autoResendSettings.enabled && autoResendSettings.folderPath) {
+    window.api.logResendDebug?.('[autoResendToggle] AKAN memanggil sweepResendBacklog SEKARANG', { tipeFungsi: typeof sweepResendBacklog });
     await sweepResendBacklog(); // baru dinyalakan -> langsung sapu backlog "Kirim Ulang" yang sudah ada
+    window.api.logResendDebug?.('[autoResendToggle] sweepResendBacklog sudah SELESAI dipanggil', {});
+  } else {
+    window.api.logResendDebug?.('[autoResendToggle] sweepResendBacklog TIDAK dipanggil', { enabled: autoResendSettings.enabled, folderPath: autoResendSettings.folderPath });
+  }
+  } catch (err) {
+    window.api.logResendDebug?.('[autoResendToggle] EXCEPTION di listener', { message: String(err.message || err), stack: String(err.stack || '') });
+    showStyledAlert('Toggle error', `Ada error: ${String(err.message || err)}`);
   }
 });
 
@@ -3849,26 +4333,58 @@ async function autoResendFreshSales(token, freshDisplayItems, rawSaleItems) {
 // laku SEBELUM toggle dinyalakan (atau waktu app tertutup) ikut kekirim
 // otomatis juga, tidak nyangkut nunggu diklik manual selamanya.
 async function sweepResendBacklog() {
-  const token = document.getElementById('apiToken')?.value || '';
-  if (!token) return;
+  try {
+  window.api.logResendDebug?.('[sweepResendBacklog] MULAI dipanggil', {});
+  // Kalau ini dipanggil pas app BARU dibuka (bukan dari klik toggle
+  // manual), ada kemungkinan race condition: fungsi ini jalan SEBELUM
+  // token akun aktif sempat terisi ke field-nya (applyActiveAccountToFields
+  // belum selesai). Tunggu sampai 10 detik (cek tiap 500ms) sebelum
+  // benar-benar menyerah -- sebelumnya langsung return diam-diam kalau
+  // token masih kosong sedikit saja, itu penyebab sweep startup sering
+  // tidak jalan sama sekali tanpa tanda apapun.
+  let token = document.getElementById('apiToken')?.value || '';
+  let waited = 0;
+  while (!token && waited < 10000) {
+    await new Promise((r) => setTimeout(r, 500));
+    waited += 500;
+    token = document.getElementById('apiToken')?.value || '';
+  }
+  if (!token) {
+    window.api.logResendDebug?.('[sweepResendBacklog] BERHENTI: token tetap kosong setelah tunggu 10 detik', {});
+    showStyledAlert('Sapu backlog dibatalkan', 'Token akun tidak ditemukan setelah menunggu 10 detik. Coba buka halaman Kirim Ulang dulu secara manual, baru nyalakan togglenya.');
+    return;
+  }
+  window.api.logResendDebug?.('[sweepResendBacklog] token OK, lanjut loadResendList', { tokenLength: token.length });
 
   // Pastikan resendItems yang disapu adalah yang terbaru dari server, bukan
   // sisa render lama (kalau halaman Kirim Ulang belum pernah dibuka sejak
   // app start, resendItems masih kosong).
   await loadResendList();
   const totalBacklog = resendItems.length;
-  if (totalBacklog === 0) return;
+  window.api.logResendDebug?.('[sweepResendBacklog] loadResendList selesai', { totalBacklog });
+  if (totalBacklog === 0) {
+    showStyledAlert('Sapu backlog', 'Tidak ada foto yang menumpuk di Kirim Ulang saat ini.');
+    return;
+  }
+  if (!autoResendSettings.folderPath) {
+    window.api.logResendDebug?.('[sweepResendBacklog] BERHENTI: folderPath kosong', { autoResendSettings });
+    showStyledAlert('Sapu backlog dibatalkan', 'Folder arsip belum diatur.');
+    return;
+  }
 
   const matchInput = resendItems.map((it) => ({ content_id: it.content_id, title: it.title, url: it.url }));
+  window.api.logResendDebug?.('[sweepResendBacklog] mulai fotoyuMatchFilesInFolder', { folderPath: autoResendSettings.folderPath, jumlahItem: matchInput.length });
   let matchResults;
   try {
     const matchRes = await window.api.fotoyuMatchFilesInFolder(autoResendSettings.folderPath, matchInput);
+    window.api.logResendDebug?.('[sweepResendBacklog] hasil fotoyuMatchFilesInFolder', { ok: matchRes.ok, error: matchRes.error, jumlahHasil: matchRes.results ? matchRes.results.length : null });
     if (!matchRes.ok) {
       showStyledAlert('Sapu backlog gagal', `Tidak bisa membaca folder arsip: ${matchRes.error || 'tidak diketahui'}`);
       return;
     }
     matchResults = matchRes.results; // BUG lama: matchRes itu {ok, results}, bukan array langsung
   } catch (e) {
+    window.api.logResendDebug?.('[sweepResendBacklog] EXCEPTION saat fotoyuMatchFilesInFolder', { message: String(e.message || e) });
     showStyledAlert('Sapu backlog gagal', `Error: ${String(e.message || e)}`);
     return; // gagal cek folder - biarkan backlog seperti biasa, tidak perlu ganggu user dengan error
   }
@@ -3893,6 +4409,7 @@ async function sweepResendBacklog() {
     }
   }
 
+  window.api.logResendDebug?.('[sweepResendBacklog] SELESAI', { sentCount, totalBacklog, sisaMenumpuk: stillUnresolved.length });
   resendItems = stillUnresolved;
   renderResendList();
 
@@ -3900,10 +4417,89 @@ async function sweepResendBacklog() {
   // kelihatan JELAS foto terkirim otomatis, dan kalau ada yang masih
   // menumpuk, kenapa (nama file tidak ketemu di folder / isi beda).
   showStyledAlert(
-    'Sapu backlog "Kirim Ulang" selesai',
+    'Kirim Ulang Hi-res Berhasil',
     `${sentCount} dari ${totalBacklog} foto berhasil dikirim otomatis.${stillUnresolved.length > 0 ? `\n${stillUnresolved.length} foto masih menumpuk (file tidak ketemu/beda isi di folder arsip).` : ''}`
   );
+  } catch (e) {
+    // Error apapun yang belum ketahuan/ke-cover di atas -- tampilkan
+    // juga, jangan sampai gagal diam-diam tanpa jejak seperti sebelumnya.
+    window.api.logResendDebug?.('[sweepResendBacklog] ERROR tidak tertangkap', { message: String(e.message || e), stack: String(e.stack || '') });
+    showStyledAlert('Sapu backlog error', `Ada error yang belum ketahuan: ${String(e.message || e)}`);
+  }
 }
+
+// "Perbaiki Foto yang Sudah Terkirim" -- beda dari sweepResendBacklog
+// (yang cuma sapu foto berstatus "Kirim Ulang" / belum pernah terkirim),
+// ini scan SEMUA foto TERJUAL (filter=sold, apapun statusnya sekarang,
+// termasuk yang sudah confirmed "Terjual" biasa) -- lalu cocokkan ke
+// folder arsip dan kirim ulang PAKSA (menimpa file yang sudah ada di
+// FotoYu). Dibuat khusus buat kasus: foto sudah terlanjur terkirim tapi
+// hasilnya bermasalah (misal distorsi, dari bug versi lama Picdrop),
+// jadi butuh cara kirim ulang walau statusnya sudah tidak "pending" lagi.
+document.getElementById('forceResendAllBtn')?.addEventListener('click', async () => {
+  const token = document.getElementById('apiToken')?.value || '';
+  if (!token) {
+    showStyledAlert('Perbaiki foto gagal', 'Token akun tidak ditemukan. Buka halaman lain dulu (misal Kirim Ulang) supaya akun aktif ter-load, baru coba lagi.');
+    return;
+  }
+  if (!autoResendSettings.folderPath) {
+    showStyledAlert('Perbaiki foto gagal', 'Folder arsip belum diatur. Pilih folder dulu di atas.');
+    return;
+  }
+
+  const btn = document.getElementById('forceResendAllBtn');
+  const originalText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Mengambil semua foto terjual…';
+
+  const soldItems = await fetchAllSoldItemsForAccountFull(token);
+  btn.textContent = `Mencocokkan ${soldItems.length} foto dengan folder arsip…`;
+
+  const matchInput = soldItems.map((it) => ({ content_id: it.content_id, title: it.title, url: it.url }));
+  let matchResults;
+  try {
+    const matchRes = await window.api.fotoyuMatchFilesInFolder(autoResendSettings.folderPath, matchInput);
+    if (!matchRes.ok) {
+      btn.disabled = false;
+      btn.textContent = originalText;
+      showStyledAlert('Perbaiki foto gagal', `Tidak bisa membaca folder arsip: ${matchRes.error || 'tidak diketahui'}`);
+      return;
+    }
+    matchResults = matchRes.results;
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = originalText;
+    showStyledAlert('Perbaiki foto gagal', `Error: ${String(e.message || e)}`);
+    return;
+  }
+
+  const toResend = soldItems.filter((item) => {
+    const match = matchResults.find((m) => m.content_id === item.content_id);
+    return match && match.filePath && (match.status === 'matched' || match.status === 'matched_unverified' || match.status === 'renamed_match');
+  });
+
+  let sentCount = 0;
+  let failCount = 0;
+  for (let i = 0; i < toResend.length; i++) {
+    const item = toResend[i];
+    const match = matchResults.find((m) => m.content_id === item.content_id);
+    btn.textContent = `Mengirim ulang… (${i + 1}/${toResend.length})`;
+    try {
+      const sendRes = await window.api.fotoyuResendPhoto(token, item, { localFilePath: match.filePath, allowLowResFallback: false });
+      if (sendRes.ok) sentCount += 1; else failCount += 1;
+    } catch (e) {
+      failCount += 1;
+    }
+  }
+
+  btn.disabled = false;
+  btn.textContent = originalText;
+
+  showStyledAlert(
+    'Perbaiki Foto Selesai',
+    `${sentCount} dari ${toResend.length} foto (yang ketemu file-nya di folder arsip) berhasil dikirim ulang.${failCount > 0 ? `\n${failCount} gagal terkirim.` : ''}\n\n${soldItems.length - toResend.length} foto lain tidak ketemu file-nya di folder arsip, dilewati.`
+  );
+});
 
 // Lightbox untuk grid foto Multi-Akun (tingkat 3) -- perbesar + navigasi
 // kiri/kanan (klik tombol, atau panah keyboard) di antara semua foto

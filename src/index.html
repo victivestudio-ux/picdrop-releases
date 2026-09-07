@@ -82,6 +82,21 @@
       </div>
     </div>
 
+    <!-- Notifikasi update Mac -- BUKAN auto-update sungguhan (Squirrel
+    sengaja dihapus dari build Mac, lihat komentar main.js), cuma banner
+    info yang muncul kalau versi lebih baru terdeteksi lewat GitHub API.
+    Bisa ditutup (dismiss), tidak menghalangi pemakaian app. -->
+    <div id="macUpdateBanner" class="mac-update-banner" style="display:none;">
+      <div class="mac-update-banner-text">
+        <strong id="macUpdateVersion">Versi baru tersedia</strong>
+        <span id="macUpdateNotesPreview" class="mac-update-banner-notes"></span>
+      </div>
+      <div class="mac-update-banner-actions">
+        <button class="btn btn-sm update-btn-primary" id="macUpdateDownloadBtn">Download</button>
+        <button class="mac-update-banner-close" id="macUpdateDismissBtn" title="Tutup">✕</button>
+      </div>
+    </div>
+
     <aside class="sidebar">
       <div class="brand">
         <img src="assets/picdrop-wordmark.png" alt="Picdrop" class="brand-wordmark-img" />
@@ -96,6 +111,7 @@
         <button class="nav-item" data-page="resend"><span class="nav-icon">📤</span><span data-i18n="nav_resend">Kirim Ulang</span><span id="resendNavBadge" style="display:none;background:#ef4444;color:#fff;border-radius:10px;padding:1px 7px;font-size:11px;margin-left:6px;">0</span></button>
         <button class="nav-item" data-page="tree"><span class="nav-icon">🌳</span><span data-i18n="nav_tree">Analisa Event</span></button>
         <button class="nav-item" data-page="analytics"><span class="nav-icon">📈</span><span data-i18n="nav_analytics">Analisis Akun</span></button>
+        <button class="nav-item" data-page="finance"><span class="nav-icon">💰</span><span data-i18n="nav_finance">Keuangan</span></button>
         <button class="nav-item" data-page="multiaccount"><span class="nav-icon">🗂️</span><span data-i18n="nav_multiaccount">Multi-Akun</span></button>
         <button class="nav-item" data-page="accounts"><span class="nav-icon">👤</span><span data-i18n="nav_accounts">Accounts</span></button>
         <div class="nav-group-label">Sistem</div>
@@ -201,6 +217,11 @@
           <div class="panel">
             <div class="panel-title">Batch Terbaru</div>
             <div class="empty-hint" id="batchTerbaruBox" style="min-height:220px; display:flex; align-items:center; justify-content:center;">Belum ada batch.</div>
+            <div class="field-row" id="batchTerbaruPager" style="justify-content:flex-end; align-items:center; margin-top:10px; gap:10px; display:none;">
+              <span id="batchTerbaruPageLabel" class="hint-text">Halaman 1</span>
+              <button class="btn btn-sm" id="batchTerbaruPrevBtn" disabled>← Sebelumnya</button>
+              <button class="btn btn-sm" id="batchTerbaruNextBtn">Berikutnya →</button>
+            </div>
           </div>
         </div>
 
@@ -435,9 +456,11 @@
       <!-- TETHERING (dulu panel ngambang "Watch Folder") -->
       <section id="page-tethering" class="page">
         <header class="page-header">
-          <h1 data-i18n="title_tethering">Tethering Auto-Upload</h1>
+          <div>
+            <h1 data-i18n="title_tethering">Tethering Auto-Upload</h1>
+            <div class="page-sub">Pilih folder hasil foto kamera tethering kamu untuk diunggah secara otomatis.</div>
+          </div>
         </header>
-        <div class="page-sub">Pilih folder hasil foto kamera tethering kamu untuk diunggah secara otomatis.</div>
 
         <div class="upload-grid">
           <div class="upload-grid-left">
@@ -475,7 +498,8 @@
                 </div>
                 <span id="tetheringStatusText" class="status-pill status-pill-off">Tidak Aktif</span>
               </div>
-              <p class="hint-text" style="margin-bottom:16px;">Pantau satu folder terus-menerus. Begitu ada foto/video baru masuk (misal dari software tethering kamera seperti Canon EOS Utility / Sony Imaging Edge, atau SD card WiFi), otomatis dikompres &amp; diupload.</p>
+              <p class="hint-text" style="margin-bottom:16px;">Pantau folder ini terus-menerus — foto/video baru otomatis dikompres &amp; diupload.<br />
+              <a href="#" id="tetheringSoftwareLink" style="color:var(--cyan); text-decoration:underline; font-size:12px;">↓ Download software tethering (Canon, Nikon, Sony, Fujifilm, dll)</a></p>
 
               <div class="field">
                 <label>FOLDER TETHERING KAMERA</label>
@@ -487,12 +511,29 @@
 
               <button class="btn btn-primary btn-lg" id="tetheringToggleBtn" style="width:100%; margin-top:14px;">Mulai Watching</button>
             </div>
-
-            <div class="panel">
-              <div class="panel-title">Aktivitas</div>
-              <div id="watchLogBox" class="watch-log-box">Belum ada aktivitas. Pilih folder lalu klik "Mulai Watching".</div>
-            </div>
           </div>
+        </div>
+
+        <div class="panel progress-panel">
+          <div class="progress-header">
+            <span id="tetheringProgressStatusText">Menunggu…</span>
+          </div>
+          <div class="progress-bar-row">
+            <div class="progress-bar-track">
+              <div id="tetheringProgressBarFill" class="progress-bar-fill" style="width:0%;"></div>
+            </div>
+            <div class="progress-bar-pct"><span id="tetheringProgressPct">0</span>%</div>
+          </div>
+          <div class="progress-layout">
+            <div class="ps-row"><span class="ps-label">SELESAI</span><span id="tetheringPsSelesai" class="ps-value">—</span></div>
+            <div class="ps-row"><span class="ps-label">UPLOAD</span><span id="tetheringPsUpload" class="ps-value warn">—</span></div>
+            <div class="ps-row"><span class="ps-label">DUP</span><span id="tetheringPsDup" class="ps-value">—</span></div>
+            <div class="ps-row"><span class="ps-label">GAGAL</span><span id="tetheringPsGagal" class="ps-value danger">—</span></div>
+            <div class="ps-row"><span class="ps-label">WAKTU</span><span id="tetheringPsWaktu" class="ps-value">—</span></div>
+            <div class="ps-row"><span class="ps-label">KECEPATAN</span><span id="tetheringPsKecepatan" class="ps-value">—</span></div>
+            <div class="ps-row"><span class="ps-label">ETA</span><span id="tetheringPsEta" class="ps-value warn">—</span></div>
+          </div>
+          <div id="watchLogBox" class="log-box">Belum ada aktivitas. Pilih folder lalu klik "Mulai Watching".</div>
         </div>
       </section>
 
@@ -573,26 +614,6 @@
           </div>
         </div>
 
-        <div class="panel account-balance-card">
-          <div class="account-balance-total-row">
-            <div>
-              <div class="account-balance-label">TOTAL KESELURUHAN</div>
-              <div class="account-balance-value" id="accountBalanceTotal">••••••••</div>
-            </div>
-            <button class="topbar-icon-btn" id="accountBalanceRevealBtn" title="Tampilkan saldo">👁</button>
-          </div>
-          <div class="account-balance-split">
-            <div>
-              <div class="account-balance-sub-label">Saldo Aktif</div>
-              <div class="account-balance-sub-value account-balance-active" id="accountBalanceActive">••••••</div>
-            </div>
-            <div>
-              <div class="account-balance-sub-label">Saldo Tertunda</div>
-              <div class="account-balance-sub-value" id="accountBalancePending">••••••</div>
-            </div>
-          </div>
-        </div>
-
         <div class="analytics-top-row">
           <div class="panel analytics-summary-panel">
             <div class="panel-title">Ringkasan per tanggal</div>
@@ -632,6 +653,92 @@
           <div id="analyticsLoadStatus" class="hint-text" style="margin-bottom:10px;"></div>
           <div id="analyticsPhotoGrid" class="all-content-box" style="min-height:160px;">
             Pilih tanggal lalu klik "Muat" untuk melihat foto kamu di tanggal itu.
+          </div>
+        </div>
+      </section>
+
+      <!-- KEUANGAN -->
+      <section id="page-finance" class="page">
+        <header class="page-header">
+          <h1 data-i18n="nav_finance">Keuangan</h1>
+          <div class="field-row" style="gap:10px;">
+            <button class="btn" id="financeRecentBtn" title="Scan cepat transaksi 14 hari terakhir, digabung ke data yang sudah ada">🕐 Riwayat Terkini</button>
+            <button class="btn btn-primary" id="financeFullScanBtn" title="Scan seluruh riwayat transaksi dari awal (bisa lama)">📚 Riwayat Lengkap</button>
+            <button class="btn" id="financeEventsCancelBtn" style="display:none;">✕ Batalkan</button>
+          </div>
+        </header>
+
+        <div class="panel account-balance-card">
+          <div class="account-balance-total-row">
+            <div>
+              <div class="account-balance-label">SALDO TERSEDIA</div>
+              <div class="account-balance-value" id="financeBalanceTotal">••••••••</div>
+            </div>
+            <button class="topbar-icon-btn" id="financeBalanceRevealBtn" title="Tampilkan saldo">👁</button>
+          </div>
+          <div class="account-balance-split">
+            <div>
+              <div class="account-balance-sub-label">Saldo Aktif</div>
+              <div class="account-balance-sub-value account-balance-active" id="financeBalanceActive">••••••</div>
+            </div>
+            <div>
+              <div class="account-balance-sub-label">Saldo Tertunda</div>
+              <div class="account-balance-sub-value" id="financeBalancePending">••••••</div>
+            </div>
+            <div>
+              <div class="account-balance-sub-label">Kelebihan</div>
+              <div class="account-balance-sub-value" id="financeBalanceExcess">••••••</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title-row">
+            <div class="panel-title">
+              <span class="dashboard-sales-icon">🌳</span> Ringkasan per FotoTree/Event
+            </div>
+            <button class="topbar-icon-btn" id="financeEventsRevealBtn" title="Tampilkan jumlah">👁</button>
+          </div>
+
+          <div class="field-row" style="margin-bottom:12px; align-items:flex-end;">
+            <div class="field grow" style="max-width:320px;">
+              <label>CARI FOTOTREE / EVENT</label>
+              <input type="text" id="financeEventsFilterInput" placeholder="Ketik untuk menyaring tabel…" autocomplete="off" />
+            </div>
+            <div class="field" style="max-width:200px;">
+              <label>URUTKAN</label>
+              <select id="financeEventsSortSelect">
+                <option value="pendapatan">Pendapatan tertinggi</option>
+                <option value="tanggal">Tanggal terbaru</option>
+              </select>
+            </div>
+          </div>
+
+          <span id="financeEventsStatus" class="hint-text" style="display:block; margin-bottom:12px;"></span>
+
+          <div style="overflow-x:auto;">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>FOTOTREE / EVENT</th>
+                  <th>PENDAPATAN</th>
+                  <th>BEBAN</th>
+                  <th>LABA</th>
+                  <th>FOTO SATUAN</th>
+                  <th>VIDEO SATUAN</th>
+                  <th>PAKET</th>
+                  <th style="text-align:right;">AKSI</th>
+                </tr>
+              </thead>
+              <tbody id="financeEventsTableBody">
+                <tr><td colspan="8" class="hint-text" style="padding:16px;">Belum pernah di-scan. Klik "Riwayat Lengkap" untuk mulai.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="field-row" id="financeEventsPager" style="justify-content:flex-end; align-items:center; margin-top:12px; gap:10px; display:none;">
+            <span id="financeEventsPageLabel" class="hint-text">Halaman 1</span>
+            <button class="btn" id="financeEventsPrevBtn" disabled>← Sebelumnya</button>
+            <button class="btn" id="financeEventsNextBtn">Berikutnya →</button>
           </div>
         </div>
       </section>

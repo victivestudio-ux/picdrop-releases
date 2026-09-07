@@ -19,12 +19,32 @@ contextBridge.exposeInMainWorld('api', {
   fotoyuLogin: (identifier, password) => ipcRenderer.invoke('fotoyu-login', { identifier, password }),
   fotoyuSearchFototree: (query, token) => ipcRenderer.invoke('fotoyu-search-fototree', { query, token }),
   fotoyuTreeDetail: (treeId, token) => ipcRenderer.invoke('fotoyu-tree-detail', { treeId, token }),
+  // Chat Massal ke Pembeli (Analisis Akun, grup Terjual)
+  fotoyuGetBuyers: (contentId, token) => ipcRenderer.invoke('fotoyu-get-buyers', { contentId, token }),
+  fotoyuGetOrCreateRoom: (memberId, token) => ipcRenderer.invoke('fotoyu-get-or-create-room', { memberId, token }),
+  fotoyuSendChatMessage: (memberId, roomId, message, token) => ipcRenderer.invoke('fotoyu-send-chat-message', { memberId, roomId, message, token }),
+  // Edit Konten massal (Analisis Akun) — ubah harga dan/atau FotoTree untuk
+  // beberapa foto terpilih sekaligus. opts: { price, tagId, currencyId }.
+  fotoyuUpdateCreationsBulk: (contentIds, opts, token) => ipcRenderer.invoke('fotoyu-update-creations-bulk', {
+    contentIds, price: opts?.price, tagId: opts?.tagId, currencyId: opts?.currencyId, token,
+  }),
   fotoyuGetFee: (price, tagId, token) => ipcRenderer.invoke('fotoyu-get-fee', { price, tagId, token }),
   fotoyuCheckNewSales: (token, lastKnownContentId) => ipcRenderer.invoke('fotoyu-check-new-sales', { token, lastKnownContentId }),
   fotoyuGetBalance: (token) => ipcRenderer.invoke('fotoyu-get-balance', { token }),
   fotoyuGetAccountInfo: (token) => ipcRenderer.invoke('fotoyu-get-account-info', { token }),
   fotoyuGetSocialCounts: (token, memberId) => ipcRenderer.invoke('fotoyu-get-social-counts', { token, memberId }),
   fotoyuGetTransactionHistory: (token, page, limit) => ipcRenderer.invoke('fotoyu-get-transaction-history', { token, page, limit }),
+  // Halaman Keuangan — semua jenis transaksi (bukan cuma penjualan)
+  fotoyuGetFinanceHistory: (token, page, limit) => ipcRenderer.invoke('fotoyu-get-finance-history', { token, page, limit }),
+  // Keuangan Tahap 2 — scan breakdown per FotoTree/Event (proses lama,
+  // dilengkapi progress + cancel seperti fitur Tree Analyzer)
+  fotoyuScanFinanceEvents: (token, sinceDate) => ipcRenderer.invoke('fotoyu-scan-finance-events', { token, sinceDate }),
+  fotoyuScanFinanceEventsCancel: () => ipcRenderer.invoke('fotoyu-scan-finance-events-cancel'),
+  onFinanceScanProgress: (callback) => {
+    ipcRenderer.on('finance-scan-progress', (event, data) => callback(data));
+  },
+  saveFinanceEventsScan: (username, events, scannedCount, rangeLabel) => ipcRenderer.invoke('save-finance-events-scan', { username, events, scannedCount, rangeLabel }),
+  loadFinanceEventsScan: (username) => ipcRenderer.invoke('load-finance-events-scan', username),
   fotoyuCreationsCounts: (date, token) => ipcRenderer.invoke('fotoyu-creations-counts', { date, token }),
   fotoyuCreationsList: (date, page, token, filter) => ipcRenderer.invoke('fotoyu-creations-list', { date, page, token, filter }),
   fotoyuCreationDetails: (contentId, token) => ipcRenderer.invoke('fotoyu-creation-details', { contentId, token }),
@@ -118,4 +138,8 @@ contextBridge.exposeInMainWorld('api', {
   logResendDebug: (label, data) => ipcRenderer.invoke('log-resend-debug', { label, data }),
   saveAutoResendSettings: (settings) => ipcRenderer.invoke('save-auto-resend-settings', settings),
   loadAutoResendSettings: () => ipcRenderer.invoke('load-auto-resend-settings'),
+
+  // --- Buka Jendela Baru: upload 2 folder sekaligus secara paralel, tiap
+  // jendela independen (lihat comment di main.js's openNewWindow handler) ---
+  openNewWindow: () => ipcRenderer.invoke('open-new-window'),
 });

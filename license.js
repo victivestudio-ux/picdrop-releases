@@ -68,10 +68,58 @@ function isValidKeyFormat(key) {
 // toggling a VPN can all change which MAC address gets picked up, which
 // would silently invalidate an already-activated license and force the
 // user to re-enter their key for no real reason. Hostname + platform + arch
-// + home directory path is far more stable across normal day-to-day use.
-function getMachineId() {
+// + home directory path is reasonably stable on Windows for normal
+// day-to-day use -- this is the LEGACY scheme, kept below for Windows and
+// for migrating old Mac activations forward (see getMachineId() comment
+// below for why Mac needed a different approach).
+function computeLegacyMachineId() {
   const raw = `${os.hostname()}|${os.platform()}|${os.arch()}|${os.homedir()}`;
   return crypto.createHash('sha256').update(raw).digest('hex').substring(0, 16);
+}
+
+// FIXED 2026-09-07: macOS hostname is NOT stable the way this comment
+// above used to assume. When two Macs on the same local network happen
+// to share the same Computer Name, macOS silently renames the second one
+// by appending "-2", "-3" etc (Bonjour/mDNS name-conflict resolution) --
+// this can also get reassigned just by joining a different WiFi network.
+// A photographer's Mac moving between event venues/WiFi networks hits
+// this constantly, which changes hostname -> changes getMachineId() ->
+// the app's own stored machineId (from first activation) no longer
+// matches -> looks exactly like "activated on another device" even
+// though it's the SAME physical Mac. Confirmed with 3 separate customer
+// reports of this exact pattern.
+//
+// Fix: on macOS, use the Hardware UUID (IOPlatformUUID) instead --
+// tied to the physical logic board, does not change with hostname,
+// network, or even a clean OS reinstall. Falls back to the old
+// hostname-based scheme if the `ioreg` lookup fails for any reason
+// (e.g. sandboxing quirk on some future macOS version) so the app
+// never hard-fails to compute SOME id.
+//
+// getLegacyMachineId() is kept and exported separately so
+// check-license (main.js) can still recognize licenses activated
+// under the OLD scheme (before this fix) and migrate them forward
+// instead of forcing every existing Mac customer to re-activate.
+function getMachineId() {
+  if (os.platform() === 'darwin') {
+    try {
+      const { execSync } = require('child_process');
+      const out = execSync('ioreg -rd1 -c IOPlatformExpertDevice', { timeout: 5000 }).toString();
+      const match = out.match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/);
+      if (match && match[1]) {
+        return crypto.createHash('sha256').update(match[1]).digest('hex').substring(0, 16);
+      }
+    } catch (e) {
+      // ioreg gagal (jarang) -- turun ke skema lama di bawah, bukan
+      // ke error keras. Lebih baik ID yang kurang stabil daripada app
+      // gagal total ngecek lisensi.
+    }
+  }
+  return computeLegacyMachineId();
+}
+
+function getLegacyMachineId() {
+  return computeLegacyMachineId();
 }
 
 // Manually revoked keys — kodenya sendiri masih valid secara checksum
@@ -95,4 +143,4 @@ function isRevokedKey(key) {
   return REVOKED_KEYS.has(String(key || '').trim().toUpperCase());
 }
 
-module.exports = { generateKey, parseKey, isValidKeyFormat, isRevokedKey, getMachineId, PLANS };
+module.exports = { generateKey, parseKey, isValidKeyFormat, isRevokedKey, getMachineId, getLegacyMachineId, PLANS };

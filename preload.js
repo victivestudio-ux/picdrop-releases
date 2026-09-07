@@ -34,6 +34,19 @@ contextBridge.exposeInMainWorld('api', {
   fotoyuGetAccountInfo: (token) => ipcRenderer.invoke('fotoyu-get-account-info', { token }),
   fotoyuGetSocialCounts: (token, memberId) => ipcRenderer.invoke('fotoyu-get-social-counts', { token, memberId }),
   fotoyuGetTransactionHistory: (token, page, limit) => ipcRenderer.invoke('fotoyu-get-transaction-history', { token, page, limit }),
+  // Halaman Keuangan — semua jenis transaksi (bukan cuma penjualan)
+  fotoyuGetFinanceHistory: (token, page, limit) => ipcRenderer.invoke('fotoyu-get-finance-history', { token, page, limit }),
+  // Keuangan Tahap 2 — scan breakdown per FotoTree/Event (proses lama,
+  // dilengkapi progress + cancel seperti fitur Tree Analyzer)
+  fotoyuScanFinanceEvents: (token, sinceDate) => ipcRenderer.invoke('fotoyu-scan-finance-events', { token, sinceDate }),
+  fotoyuScanFinanceEventsCancel: () => ipcRenderer.invoke('fotoyu-scan-finance-events-cancel'),
+  onFinanceScanProgress: (callback) => {
+    ipcRenderer.on('finance-scan-progress', (event, data) => callback(data));
+  },
+  saveFinanceEventsScan: (username, events, scannedCount, rangeLabel) => ipcRenderer.invoke('save-finance-events-scan', { username, events, scannedCount, rangeLabel }),
+  loadFinanceEventsScan: (username) => ipcRenderer.invoke('load-finance-events-scan', username),
+  // Galeri foto per FotoTree (halaman Keuangan)
+  fotoyuGetTreeGallery: (treeId, token) => ipcRenderer.invoke('fotoyu-get-tree-gallery', { treeId, token }),
   fotoyuCreationsCounts: (date, token) => ipcRenderer.invoke('fotoyu-creations-counts', { date, token }),
   fotoyuCreationsList: (date, page, token, filter) => ipcRenderer.invoke('fotoyu-creations-list', { date, page, token, filter }),
   fotoyuCreationDetails: (contentId, token) => ipcRenderer.invoke('fotoyu-creation-details', { contentId, token }),
@@ -86,6 +99,12 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('update-downloaded', (event, data) => callback(data));
   },
   sendUpdateChoice: (choice) => ipcRenderer.send('update-user-choice', choice),
+  // Notifikasi update Mac (bukan auto-update Windows di atas) -- cuma
+  // banner info, klik "Download" buka browser via openExternal.
+  onMacUpdateAvailable: (callback) => {
+    ipcRenderer.on('mac-update-available', (event, data) => callback(data));
+  },
+  openExternal: (url) => ipcRenderer.invoke('open-external', url),
 
   // --- Kirim Ulang / resend (added: these were missing entirely, which is
   // why "Kirim Sekarang" got permanently stuck on "Mengirim..." -- renderer.js

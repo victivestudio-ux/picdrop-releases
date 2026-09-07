@@ -59,6 +59,43 @@ document.getElementById('updateNowBtn')?.addEventListener('click', () => {
 // tidak bisa di-skip/ditutup. Satu-satunya aksi yang tersedia adalah
 // "Update Sekarang".
 
+// Notifikasi update Mac -- banner non-blocking (BUKAN overlay wajib
+// seperti Windows di atas), karena Mac tidak bisa auto-install. Cuma
+// ngarahin ke picdrop.cloud buat download manual.
+window.api.onMacUpdateAvailable?.((data) => {
+  const banner = document.getElementById('macUpdateBanner');
+  if (!banner) return;
+  const versionEl = document.getElementById('macUpdateVersion');
+  const notesEl = document.getElementById('macUpdateNotesPreview');
+  if (versionEl) versionEl.textContent = `Versi ${data.version} tersedia`;
+  if (notesEl) {
+    notesEl.textContent = (data.notes && data.notes.length > 0)
+      ? data.notes.slice(0, 2).join(' · ')
+      : 'Update terbaru sudah siap diunduh.';
+  }
+  banner.dataset.downloadUrl = data.downloadUrl || 'https://picdrop.cloud';
+  banner.style.display = 'flex';
+});
+
+document.getElementById('macUpdateDownloadBtn')?.addEventListener('click', () => {
+  const banner = document.getElementById('macUpdateBanner');
+  const url = banner?.dataset.downloadUrl || 'https://picdrop.cloud';
+  window.api.openExternal?.(url);
+});
+
+document.getElementById('macUpdateDismissBtn')?.addEventListener('click', () => {
+  const banner = document.getElementById('macUpdateBanner');
+  if (banner) banner.style.display = 'none';
+});
+
+document.getElementById('tetheringSoftwareLink')?.addEventListener('click', (e) => {
+  e.preventDefault();
+  // Ngarah ke section khusus di picdrop.cloud yang bakal nampung link
+  // download semua software tethering (Canon/Nikon/Sony/dst) -- section
+  // itu perlu ditambahin ke landing page secara terpisah.
+  window.api.openExternal?.('https://picdrop.cloud/#tethering-software');
+});
+
 // ---------- License activation (checked before anything else) ----------
 (async () => {
   const overlay = document.getElementById('licenseOverlay');
@@ -151,6 +188,10 @@ navItems.forEach((btn) => {
     }
     if (btn.dataset.page === 'multiaccount') {
       loadMultiAccountDashboard();
+    }
+    if (btn.dataset.page === 'finance') {
+      loadFinanceBalance();
+      loadFinanceEventsScanCached();
     }
   });
 });
@@ -2393,6 +2434,19 @@ window.api.onUploadProgress((data) => {
   document.getElementById('psGagal').textContent = data.failed;
   document.getElementById('psKecepatan').textContent = data.speed + '/s';
   document.getElementById('psEta').textContent = data.eta + 's';
+  // Event ini juga kepakai buat upload yang jalan dari Tethering (sama
+  // persis startUpload-nya) -- kalau lagi ada file yang diproses lewat
+  // watch-folder, seluruh panel statistik diikutkan update juga, persis
+  // sama dengan halaman Upload.
+  if (currentWatchFileName) {
+    setTetheringProgress(true, `Kompres + upload ${data.processed} / ${data.total}`, pct);
+    document.getElementById('tetheringPsSelesai').textContent = data.done;
+    document.getElementById('tetheringPsUpload').textContent = data.total - data.processed;
+    document.getElementById('tetheringPsDup').textContent = data.dup;
+    document.getElementById('tetheringPsGagal').textContent = data.failed;
+    document.getElementById('tetheringPsKecepatan').textContent = data.speed + '/s';
+    document.getElementById('tetheringPsEta').textContent = data.eta + 's';
+  }
 });
 
 // ---------- Accounts (local, in-memory demo data) ----------
@@ -2443,6 +2497,24 @@ function renderAccounts() {
       renderAccounts();
       renderSidebarAccountChip();
       updateLoginButtonLabel();
+      // Ganti akun -> data Keuangan akun SEBELUMNYA yang masih nempel di
+      // memori (financeEventsData) harus dibuang, supaya kalau user lagi
+      // buka halaman Keuangan atau balik ke situ, tidak salah nampilin
+      // punya akun lain. Cache per-akun sendiri sudah aman disimpan
+      // (finance-events-scan.json keyed per username) -- ini cuma
+      // ngosongin TAMPILAN di memori, bukan hapus cache.
+      financeEventsData = [];
+      financeEventsPage = 1;
+      financeEventsFilterText = '';
+      const filterInput = document.getElementById('financeEventsFilterInput');
+      if (filterInput) filterInput.value = '';
+      const status = document.getElementById('financeEventsStatus');
+      if (status) status.textContent = '';
+      renderFinanceEventsTable();
+      if (document.getElementById('page-finance')?.classList.contains('active')) {
+        loadFinanceBalance();
+        loadFinanceEventsScanCached();
+      }
     });
   });
   list.querySelectorAll('[data-del]').forEach((btn) => {
@@ -2561,48 +2633,10 @@ function renderAccountProfileCard() {
       if (followingEl) followingEl.textContent = socialRes.followingCount.toLocaleString('id-ID');
     });
   });
-
-  window.api.fotoyuGetBalance(active.token).then((res) => {
-    if (!res.ok) return;
-    const total = res.balance + res.pendingBalance + res.excessBalance;
-    // Nilai asli disimpan di dataset, tapi teks yang tampil tetap
-    // "••••••" sampai user klik tombol mata — biar aman kalau lagi
-    // screen-share/screenshot.
-    const totalEl = document.getElementById('accountBalanceTotal');
-    const activeEl = document.getElementById('accountBalanceActive');
-    const pendingEl = document.getElementById('accountBalancePending');
-    totalEl.dataset.value = formatRupiah(total);
-    activeEl.dataset.value = formatRupiah(res.balance);
-    pendingEl.dataset.value = formatRupiah(res.pendingBalance);
-    if (document.getElementById('accountBalanceRevealBtn')?.dataset.revealed === '1') {
-      totalEl.textContent = totalEl.dataset.value;
-      activeEl.textContent = activeEl.dataset.value;
-      pendingEl.textContent = pendingEl.dataset.value;
-    }
-  });
+  // Saldo dipindah ke halaman Keuangan (lihat loadFinanceBalance) --
+  // dulu di sini juga ditampilkan tapi sekarang jadi duplikat, jadi
+  // dihapus dari Analisis Akun.
 }
-
-document.getElementById('accountBalanceRevealBtn')?.addEventListener('click', function () {
-  const totalEl = document.getElementById('accountBalanceTotal');
-  const activeEl = document.getElementById('accountBalanceActive');
-  const pendingEl = document.getElementById('accountBalancePending');
-  const revealed = this.dataset.revealed === '1';
-  if (revealed) {
-    totalEl.textContent = '••••••••';
-    activeEl.textContent = '••••••';
-    pendingEl.textContent = '••••••';
-    this.textContent = '👁';
-    this.title = 'Tampilkan saldo';
-    this.dataset.revealed = '0';
-  } else {
-    totalEl.textContent = totalEl.dataset.value || '••••••••';
-    activeEl.textContent = activeEl.dataset.value || '••••••';
-    pendingEl.textContent = pendingEl.dataset.value || '••••••';
-    this.textContent = '🙈';
-    this.title = 'Sembunyikan saldo';
-    this.dataset.revealed = '1';
-  }
-});
 
 renderAccounts();
 renderSidebarAccountChip();
@@ -2730,6 +2764,56 @@ function renderBatchRow(entry) {
   return row;
 }
 
+// Batch Terbaru sekarang dipaginasi maksimal 5 per halaman (sebelumnya
+// semua sampai 50 batch ditumpuk sekaligus dalam 1 kotak scroll) --
+// permintaan user supaya kotaknya tidak terus memanjang.
+const BATCH_TERBARU_PAGE_SIZE = 5;
+let batchTerbaruPage = 1;
+
+function renderBatchTerbaruList() {
+  const box = document.getElementById('batchTerbaruBox');
+  const pager = document.getElementById('batchTerbaruPager');
+  const pageLabel = document.getElementById('batchTerbaruPageLabel');
+  const prevBtn = document.getElementById('batchTerbaruPrevBtn');
+  const nextBtn = document.getElementById('batchTerbaruNextBtn');
+  if (!box) return;
+
+  if (recentBatches.length === 0) {
+    box.style.display = 'flex';
+    box.innerHTML = 'Belum ada batch.';
+    box.dataset.hasRows = '0';
+    if (pager) pager.style.display = 'none';
+    return;
+  }
+
+  const totalPages = Math.max(1, Math.ceil(recentBatches.length / BATCH_TERBARU_PAGE_SIZE));
+  if (batchTerbaruPage > totalPages) batchTerbaruPage = totalPages;
+  if (batchTerbaruPage < 1) batchTerbaruPage = 1;
+
+  const start = (batchTerbaruPage - 1) * BATCH_TERBARU_PAGE_SIZE;
+  const pageItems = recentBatches.slice(start, start + BATCH_TERBARU_PAGE_SIZE);
+
+  box.style.display = 'block';
+  box.innerHTML = '';
+  box.dataset.hasRows = '1';
+  pageItems.forEach((entry) => box.appendChild(renderBatchRow(entry)));
+
+  if (pager) pager.style.display = recentBatches.length > BATCH_TERBARU_PAGE_SIZE ? 'flex' : 'none';
+  if (pageLabel) pageLabel.textContent = `Halaman ${batchTerbaruPage}/${totalPages}`;
+  if (prevBtn) prevBtn.disabled = batchTerbaruPage <= 1;
+  if (nextBtn) nextBtn.disabled = batchTerbaruPage >= totalPages;
+}
+
+document.getElementById('batchTerbaruPrevBtn')?.addEventListener('click', () => {
+  batchTerbaruPage -= 1;
+  renderBatchTerbaruList();
+});
+
+document.getElementById('batchTerbaruNextBtn')?.addEventListener('click', () => {
+  batchTerbaruPage += 1;
+  renderBatchTerbaruList();
+});
+
 function addSessionRow(folder, total, done, failed, dup, avgSpeed) {
   batchCount += 1;
   document.getElementById('statBatchDone').textContent = batchCount;
@@ -2749,13 +2833,9 @@ function addSessionRow(folder, total, done, failed, dup, avgSpeed) {
   recentBatches.unshift(entry);
   if (recentBatches.length > 50) recentBatches = recentBatches.slice(0, 50);
 
-  const box = document.getElementById('batchTerbaruBox');
-  if (box.dataset.hasRows !== '1') {
-    box.style.display = 'block';
-    box.innerHTML = '';
-    box.dataset.hasRows = '1';
-  }
-  box.prepend(renderBatchRow(entry));
+  // Batch baru selalu dilihat dari halaman 1 (paling atas/terbaru).
+  batchTerbaruPage = 1;
+  renderBatchTerbaruList();
 
   saveDashboardStats();
 }
@@ -2775,13 +2855,7 @@ function addSessionRow(folder, total, done, failed, dup, avgSpeed) {
       document.getElementById('statBatchDone').textContent = batchCount;
       document.getElementById('statDup').textContent = statDupTotal;
 
-      if (recentBatches.length > 0) {
-        const box = document.getElementById('batchTerbaruBox');
-        box.style.display = 'block';
-        box.innerHTML = '';
-        box.dataset.hasRows = '1';
-        recentBatches.forEach((entry) => box.appendChild(renderBatchRow(entry)));
-      }
+      renderBatchTerbaruList();
     }
   } catch (e) {
     // If the saved file is missing/corrupt, just start fresh — never block
@@ -2809,10 +2883,64 @@ let watchFolderPath = null;
 let watchFolderActive = false;
 let watchQueue = [];
 let watchProcessing = false;
+const WATCH_RETRY_MAX = 3; // percobaan ulang kalau upload gagal (bukan duplikat)
+const WATCH_RETRY_DELAY_MS = 3000;
+
+// Statistik AKUMULASI sepanjang sesi watching (bukan per-file, karena
+// tethering proses 1 file demi 1 file -- kalau ikut pola halaman Upload
+// yang reset tiap batch selesai, angkanya bakal balik ke 0/"—" tiap
+// abis 1 file, gak sempat kebaca user). Di-reset cuma pas "Mulai
+// Watching" baru diklik (sesi baru).
+let tetheringStats = { selesai: 0, dup: 0, gagal: 0, sessionStartMs: null };
+let tetheringWaktuTimer = null;
+
+function resetTetheringStats() {
+  tetheringStats = { selesai: 0, dup: 0, gagal: 0, sessionStartMs: Date.now() };
+  renderTetheringStatCards();
+  clearInterval(tetheringWaktuTimer);
+  tetheringWaktuTimer = setInterval(renderTetheringWaktu, 1000);
+}
+
+function stopTetheringStatsTimer() {
+  clearInterval(tetheringWaktuTimer);
+  tetheringWaktuTimer = null;
+}
+
+function renderTetheringWaktu() {
+  const el = document.getElementById('tetheringPsWaktu');
+  if (!el || !tetheringStats.sessionStartMs) return;
+  const secs = Math.floor((Date.now() - tetheringStats.sessionStartMs) / 1000);
+  const mm = String(Math.floor(secs / 60)).padStart(2, '0');
+  const ss = String(secs % 60).padStart(2, '0');
+  el.textContent = `${mm}:${ss}`;
+}
+
+function renderTetheringStatCards() {
+  const selesaiEl = document.getElementById('tetheringPsSelesai');
+  const dupEl = document.getElementById('tetheringPsDup');
+  const gagalEl = document.getElementById('tetheringPsGagal');
+  const uploadEl = document.getElementById('tetheringPsUpload');
+  if (selesaiEl) selesaiEl.textContent = tetheringStats.selesai;
+  if (dupEl) dupEl.textContent = tetheringStats.dup;
+  if (gagalEl) gagalEl.textContent = tetheringStats.gagal;
+  // "UPLOAD" di sini artinya sisa antrean (file yang terdeteksi tapi
+  // belum sempat diproses), beda dari halaman Upload yang punya total
+  // batch tetap dari awal -- tethering gak punya "total" karena file
+  // baru bisa terus masuk kapan aja.
+  if (uploadEl) uploadEl.textContent = watchQueue.length + (watchProcessing ? 1 : 0);
+}
 
 function watchLog(msg) {
   const box = document.getElementById('watchLogBox');
   if (!box) return;
+  // Teks placeholder awal ("Belum ada aktivitas...") ditulis langsung
+  // sebagai teks di dalam box (bukan child <div>), jadi tidak ikut
+  // kehapus otomatis waktu baris log pertama di-prepend -- dibersihkan
+  // manual sekali di sini kalau box belum pernah diisi log beneran.
+  if (box.dataset.hasLog !== '1') {
+    box.textContent = '';
+    box.dataset.hasLog = '1';
+  }
   const line = document.createElement('div');
   line.className = 'watch-log-line';
   line.textContent = `[${new Date().toLocaleTimeString('id-ID')}] ${msg}`;
@@ -2820,6 +2948,29 @@ function watchLog(msg) {
   // keep the log short so it doesn't grow forever
   while (box.children.length > 50) box.removeChild(box.lastChild);
 }
+
+function setTetheringProgress(visible, label, pct) {
+  // Panel-nya selalu kelihatan (berdiri sendiri, persis kayak panel
+  // progress di halaman Upload) -- "visible" nentuin status "Mengupload"
+  // vs "Menunggu" + bar-nya, BUKAN kartu SELESAI/DUP/GAGAL (itu diurus
+  // renderTetheringStatCards, akumulasi sepanjang sesi, lihat komentar
+  // tetheringStats di atas).
+  const labelEl = document.getElementById('tetheringProgressStatusText');
+  const pctEl = document.getElementById('tetheringProgressPct');
+  const barEl = document.getElementById('tetheringProgressBarFill');
+  if (labelEl) labelEl.textContent = visible ? (label || 'Mengupload…') : 'Menunggu…';
+  const clamped = typeof pct === 'number' ? Math.max(0, Math.min(100, pct)) : 0;
+  if (pctEl) pctEl.textContent = visible ? clamped : 0;
+  if (barEl) barEl.style.width = visible ? `${clamped}%` : '0%';
+  renderTetheringStatCards();
+}
+
+// Progress upload per-file khusus Tethering -- startUpload's
+// onUploadProgress event ini SAMA dengan yang dipakai halaman Upload
+// (lihat listener global di bawah), jadi progress upload tethering juga
+// ikut ke-broadcast lewat sini. currentWatchFileName dipakai supaya
+// label progress bisa nunjukin nama file yang lagi diproses.
+let currentWatchFileName = null;
 
 // Files detected while one is still uploading get queued and processed
 // one at a time — start-upload's internal state (pause/cancel/progress)
@@ -2829,27 +2980,59 @@ async function processWatchQueue() {
   watchProcessing = true;
   while (watchQueue.length > 0) {
     const fileEntry = watchQueue.shift();
-    watchLog(`Mengupload: ${fileEntry.name}...`);
-    try {
-      const config = collectConfig();
-      if (!config.token || !config.fototree) {
-        watchLog(`Dilewati (${fileEntry.name}): akun/FotoTree belum dipilih.`);
-        continue;
+    currentWatchFileName = fileEntry.name;
+    let attempt = 0;
+    let result = null;
+    let lastError = null;
+    while (attempt <= WATCH_RETRY_MAX) {
+      attempt += 1;
+      const attemptLabel = attempt > 1 ? ` (percobaan ke-${attempt})` : '';
+      watchLog(`Mengupload: ${fileEntry.name}${attemptLabel}...`);
+      setTetheringProgress(true, `Mengupload ${fileEntry.name}${attemptLabel}...`, 0);
+      try {
+        const config = collectConfig();
+        if (!config.token || !config.fototree) {
+          watchLog(`Dilewati (${fileEntry.name}): akun/FotoTree belum dipilih.`);
+          result = { done: 0, dup: 0, failed: 1, skip: true };
+          break;
+        }
+        result = await window.api.startUpload([fileEntry], config);
+        if (result.done > 0 || result.dup > 0) break; // sukses atau memang duplikat -- tidak perlu diulang
+        lastError = null;
+      } catch (e) {
+        lastError = e;
+        result = null;
       }
-      const result = await window.api.startUpload([fileEntry], config);
-      if (result.done > 0) watchLog(`✓ Selesai: ${fileEntry.name}`);
-      else if (result.dup > 0) watchLog(`= Duplikat, dilewati: ${fileEntry.name}`);
-      else watchLog(`✗ Gagal: ${fileEntry.name}`);
-    } catch (e) {
-      watchLog(`✗ Error saat upload ${fileEntry.name}: ${e.message || e}`);
+      // Sampai sini berarti upload gagal (bukan duplikat) -- coba lagi
+      // kalau masih ada jatah percobaan.
+      if (attempt <= WATCH_RETRY_MAX) {
+        watchLog(`✗ Gagal (percobaan ke-${attempt}): ${fileEntry.name}${lastError ? ` — ${lastError.message || lastError}` : ''}. Mengulang dalam ${WATCH_RETRY_DELAY_MS / 1000} detik...`);
+        await new Promise((r) => setTimeout(r, WATCH_RETRY_DELAY_MS));
+      }
     }
+    if (result?.skip) {
+      // sudah di-log di atas -- dilewati (belum login/FotoTree), tidak dihitung ke statistik.
+    } else if (result && result.done > 0) {
+      watchLog(`✓ Selesai: ${fileEntry.name}`);
+      tetheringStats.selesai += 1;
+    } else if (result && result.dup > 0) {
+      watchLog(`= Duplikat, dilewati: ${fileEntry.name}`);
+      tetheringStats.dup += 1;
+    } else {
+      watchLog(`✗ Gagal total setelah ${WATCH_RETRY_MAX + 1}x percobaan: ${fileEntry.name}${lastError ? ` — ${lastError.message || lastError}` : ''}`);
+      tetheringStats.gagal += 1;
+    }
+    setTetheringProgress(false, null, 0);
+    currentWatchFileName = null;
   }
   watchProcessing = false;
+  renderTetheringStatCards(); // update kolom UPLOAD (antrean) begitu benar-benar kosong
 }
 
 window.api.onWatchNewFile?.((fileEntry) => {
   watchLog(`Terdeteksi file baru: ${fileEntry.name}`);
   watchQueue.push(fileEntry);
+  renderTetheringStatCards();
   processWatchQueue();
 });
 
@@ -2927,6 +3110,7 @@ document.getElementById('tetheringToggleBtn')?.addEventListener('click', async (
       statusText.classList.add('status-pill-on');
     }
     watchLog(`Mulai memantau: ${watchFolderPath}`);
+    resetTetheringStats();
   } else {
     await window.api.stopWatchFolder();
     watchFolderActive = false;
@@ -2940,6 +3124,7 @@ document.getElementById('tetheringToggleBtn')?.addEventListener('click', async (
       statusText.classList.add('status-pill-off');
     }
     watchLog('Berhenti memantau.');
+    stopTetheringStatsTimer();
   }
 });
 
@@ -3217,7 +3402,7 @@ const LANG_STORAGE_KEY = 'picdrop-lang-choice';
 const TRANSLATIONS = {
   id: {
     nav_upload: 'Upload', nav_tethering: 'Tethering', nav_dashboard: 'Dashboard',
-    nav_tree: 'Analisa Event', nav_analytics: 'Analisis Akun', nav_accounts: 'Accounts',
+    nav_tree: 'Analisa Event', nav_analytics: 'Analisis Akun', nav_finance: 'Keuangan', nav_accounts: 'Accounts',
     nav_settings: 'Settings', nav_guide: 'Panduan',
     title_dashboard: 'Dashboard', title_upload: 'Upload Karyamu',
     title_tethering: 'Tethering Auto-Upload', title_tree: 'Analisa Event',
@@ -3226,7 +3411,7 @@ const TRANSLATIONS = {
   },
   en: {
     nav_upload: 'Upload', nav_tethering: 'Tethering', nav_dashboard: 'Dashboard',
-    nav_tree: 'Event Analysis', nav_analytics: 'Account Analysis', nav_accounts: 'Accounts',
+    nav_tree: 'Event Analysis', nav_analytics: 'Account Analysis', nav_finance: 'Finance', nav_accounts: 'Accounts',
     nav_settings: 'Settings', nav_guide: 'Guide',
     title_dashboard: 'Dashboard', title_upload: 'Upload Your Work',
     title_tethering: 'Tethering Auto-Upload', title_tree: 'Event Analysis',
@@ -3308,6 +3493,588 @@ document.getElementById('dashboardSalesRevealBtn')?.addEventListener('click', fu
 });
 
 loadDashboardSales();
+
+// =====================================================================
+// KEUANGAN — saldo + riwayat SEMUA transaksi (bukan cuma penjualan).
+// Tahap 1: saldo (endpoint sama dengan Analisis Akun) + tabel riwayat
+// transaksi dengan pagination. Breakdown per FotoTree/Event (laba-rugi
+// per event) BELUM ada di tahap ini -- itu perlu fetch detail per
+// transaksi satu-satu (fotoyu-transaction-details) untuk tahu FotoTree
+// mana yang terkait, jadi disengaja ditunda ke tahap berikutnya supaya
+// tidak kena rate-limit kalau riwayatnya panjang.
+// =====================================================================
+let financeBalanceRevealed = false;
+
+const FINANCE_TYPE_LABELS = {
+  Received: 'Penjualan',
+  Withdraw: 'Penarikan',
+  Refund_to: 'Refund',
+  Purchase: 'Pembelian',
+  Incentive: 'Insentif',
+  UNKNOWN: 'Lainnya',
+};
+
+function financeActiveToken() {
+  return document.getElementById('apiToken')?.value || '';
+}
+
+function loadFinanceBalance() {
+  const token = financeActiveToken();
+  if (!token) return;
+  window.api.fotoyuGetBalance(token).then((res) => {
+    if (!res.ok) return;
+    const total = res.balance + res.pendingBalance + res.excessBalance;
+    const totalEl = document.getElementById('financeBalanceTotal');
+    const activeEl = document.getElementById('financeBalanceActive');
+    const pendingEl = document.getElementById('financeBalancePending');
+    const excessEl = document.getElementById('financeBalanceExcess');
+    if (!totalEl || !activeEl || !pendingEl || !excessEl) return;
+    totalEl.dataset.value = formatRupiah(total);
+    activeEl.dataset.value = formatRupiah(res.balance);
+    pendingEl.dataset.value = formatRupiah(res.pendingBalance);
+    excessEl.dataset.value = formatRupiah(res.excessBalance);
+    if (financeBalanceRevealed) {
+      totalEl.textContent = totalEl.dataset.value;
+      activeEl.textContent = activeEl.dataset.value;
+      pendingEl.textContent = pendingEl.dataset.value;
+      excessEl.textContent = excessEl.dataset.value;
+    }
+  }).catch((e) => {
+    // Pengaman: kalau ada bridge window.api.* yang ternyata tidak ada
+    // (misalnya preload.js belum ke-update), ini dulu bikin tampilan
+    // diam selamanya tanpa pesan apapun -- sekarang minimal kelihatan
+    // di console, tidak menggantung diam-diam.
+    console.error('[Keuangan] loadFinanceBalance gagal:', e);
+  });
+}
+
+document.getElementById('financeBalanceRevealBtn')?.addEventListener('click', function () {
+  financeBalanceRevealed = !financeBalanceRevealed;
+  this.textContent = financeBalanceRevealed ? '🙈' : '👁';
+  this.title = financeBalanceRevealed ? 'Sembunyikan saldo' : 'Tampilkan saldo';
+  ['financeBalanceTotal', 'financeBalanceActive', 'financeBalancePending', 'financeBalanceExcess'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = financeBalanceRevealed ? (el.dataset.value || '') : '••••••';
+  });
+});
+
+// ---------------------------------------------------------------------
+// KEUANGAN Tahap 2 — Ringkasan per FotoTree/Event.
+// Scan bisa lama (baca komentar main.js), jadi hasil terakhir disimpan
+// lokal (finance-events-scan.json, keyed per username) supaya buka
+// halaman Keuangan lagi tidak perlu scan ulang -- user klik "Scan Semua
+// Riwayat" secara sadar kalau mau data terbaru.
+// ---------------------------------------------------------------------
+let financeEventsData = [];
+let financeEventsRevealed = false;
+let financeEventsScanning = false;
+let financeEventsFilterText = '';
+let financeEventsSortBy = 'pendapatan'; // 'pendapatan' | 'tanggal'
+
+function financeActiveUsername() {
+  const active = accounts.find((a) => a.active);
+  return active ? active.username : null;
+}
+
+const FINANCE_EVENTS_PAGE_SIZE = 10;
+let financeEventsPage = 1;
+
+function renderFinanceEventsTable() {
+  const body = document.getElementById('financeEventsTableBody');
+  if (!body) return;
+  const filter = financeEventsFilterText.trim().toLowerCase();
+  let filtered = filter
+    ? financeEventsData.filter((e) => e.name.toLowerCase().includes(filter))
+    : financeEventsData.slice();
+
+  // "Tanggal" mengurutkan berdasarkan transaksi TERAKHIR yang tercatat
+  // di event itu (latestDate) -- bukan tanggal event aslinya (FotoYu
+  // tidak selalu punya itu di data yang sudah kita kumpulkan), jadi ini
+  // lebih tepatnya "kapan terakhir ada penjualan di FotoTree ini".
+  if (financeEventsSortBy === 'tanggal') {
+    filtered = filtered.slice().sort((a, b) => (b.latestDate || '').localeCompare(a.latestDate || ''));
+  } else {
+    filtered = filtered.slice().sort((a, b) => b.pendapatan - a.pendapatan);
+  }
+
+  const pager = document.getElementById('financeEventsPager');
+  const pageLabel = document.getElementById('financeEventsPageLabel');
+  const prevBtn = document.getElementById('financeEventsPrevBtn');
+  const nextBtn = document.getElementById('financeEventsNextBtn');
+
+  if (financeEventsData.length === 0) {
+    body.innerHTML = '<tr><td colspan="8" class="hint-text" style="padding:16px;">Belum pernah di-scan. Klik "Riwayat Lengkap" untuk mulai.</td></tr>';
+    if (pager) pager.style.display = 'none';
+    return;
+  }
+  if (filtered.length === 0) {
+    body.innerHTML = '<tr><td colspan="8" class="hint-text" style="padding:16px;">Tidak ada FotoTree/Event yang cocok dengan pencarian.</td></tr>';
+    if (pager) pager.style.display = 'none';
+    return;
+  }
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / FINANCE_EVENTS_PAGE_SIZE));
+  if (financeEventsPage > totalPages) financeEventsPage = totalPages;
+  if (financeEventsPage < 1) financeEventsPage = 1;
+  const start = (financeEventsPage - 1) * FINANCE_EVENTS_PAGE_SIZE;
+  const pageItems = filtered.slice(start, start + FINANCE_EVENTS_PAGE_SIZE);
+
+  body.innerHTML = pageItems.map((e) => {
+    const pendapatanHtml = financeEventsRevealed
+      ? formatRupiah(e.pendapatan)
+      : `<span class="sales-price-masked">${'•'.repeat(6)}</span>`;
+    const bebanHtml = financeEventsRevealed
+      ? formatRupiah(e.beban || 0)
+      : `<span class="sales-price-masked">${'•'.repeat(6)}</span>`;
+    const labaHtml = financeEventsRevealed
+      ? formatRupiah(e.laba || 0)
+      : `<span class="sales-price-masked">${'•'.repeat(6)}</span>`;
+    return `
+      <tr class="finance-event-row" data-event-name="${e.name.replace(/"/g, '&quot;')}"${e.isUngrouped ? ' style="opacity:0.85;"' : ''}>
+        <td>${e.name}</td>
+        <td>${pendapatanHtml}</td>
+        <td>${bebanHtml}</td>
+        <td>${labaHtml}</td>
+        <td>${(e.fotoSatuan || 0).toLocaleString('id-ID')}</td>
+        <td>${(e.videoSatuan || 0).toLocaleString('id-ID')}</td>
+        <td>${(e.paket || 0).toLocaleString('id-ID')}</td>
+        <td style="text-align:right;">
+          <button class="btn btn-sm finance-export-csv-btn" data-event-name="${e.name.replace(/"/g, '&quot;')}" title="Export CSV">⬇ CSV</button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  if (pager) pager.style.display = filtered.length > FINANCE_EVENTS_PAGE_SIZE ? 'flex' : 'none';
+  if (pageLabel) pageLabel.textContent = `Halaman ${financeEventsPage}/${totalPages}`;
+  if (prevBtn) prevBtn.disabled = financeEventsPage <= 1;
+  if (nextBtn) nextBtn.disabled = financeEventsPage >= totalPages;
+}
+
+document.getElementById('financeEventsPrevBtn')?.addEventListener('click', () => {
+  financeEventsPage -= 1;
+  renderFinanceEventsTable();
+});
+
+document.getElementById('financeEventsNextBtn')?.addEventListener('click', () => {
+  financeEventsPage += 1;
+  renderFinanceEventsTable();
+});
+
+
+// Export CSV per baris FotoTree/Event -- isinya daftar transaksi mentah
+// (invoice, tanggal, jumlah, jenis) yang jadi dasar angka Pendapatan di
+// baris itu, supaya bisa dicocokkan manual dengan riwayat asli di FotoYu
+// kalau perlu. Dibuat langsung di renderer (Blob + link download),
+// tidak perlu lewat main.js.
+function exportFinanceEventCsv(eventName) {
+  const ev = financeEventsData.find((e) => e.name === eventName);
+  if (!ev) return;
+  const rows = [['Invoice ID', 'Jenis', 'Jumlah', 'Tanggal']];
+  (ev.transactions || []).forEach((t) => {
+    const jenisLabelMap = { video: 'Video Satuan', paket: 'Paket' };
+    const jenisLabel = jenisLabelMap[t.kind] || 'Foto Satuan';
+    const tanggal = t.date ? new Date(t.date).toISOString() : '';
+    rows.push([t.invoiceId || '', jenisLabel, t.amount || 0, tanggal]);
+  });
+  const csv = rows.map((r) => r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const safeName = eventName.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+  a.href = url;
+  a.download = `keuangan-${safeName}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+document.getElementById('financeEventsTableBody')?.addEventListener('click', (e) => {
+  const csvBtn = e.target.closest('.finance-export-csv-btn');
+  if (csvBtn) {
+    exportFinanceEventCsv(csvBtn.dataset.eventName);
+  }
+  // Galeri foto per FotoTree DIMATIKAN (2026-09-06) -- content_id (dari
+  // transaksi) dan post_id (dari tree/v1/leaves) terbukti dua skema ID
+  // yang sama sekali berbeda (bukan cuma beda format), jadi tidak ada
+  // cara aman mencocokkan foto ke penjualan akun ini. Klik baris
+  // sekarang tidak melakukan apa-apa -- fungsi openFinanceEventGallery
+  // di bawah dibiarkan ada (tidak dipanggil) untuk referensi kalau
+  // suatu saat ketemu field pencocokan yang benar.
+});
+
+// ---------------------------------------------------------------------
+// Galeri foto per FotoTree/Event -- klik baris di tabel Keuangan.
+// Foto yang muncul di sini adalah foto yang PERNAH TERJUAL di FotoTree
+// itu (dari endpoint tree/v1/leaves, sama dengan yang dipakai Tree
+// Analyzer) -- bukan semua foto yang pernah diupload ke FotoTree
+// tersebut, hanya yang sudah ada transaksinya. Ini konsisten dengan
+// konteks halaman Keuangan (yang memang berbasis data penjualan).
+// ---------------------------------------------------------------------
+let financeGalleryPhotos = [];
+let financeGalleryIndex = 0;
+
+function financeGalleryKeydownHandler(e) {
+  if (e.key === 'Escape') closeFinanceLightbox();
+  if (e.key === 'ArrowRight') financeGalleryShow(financeGalleryIndex + 1);
+  if (e.key === 'ArrowLeft') financeGalleryShow(financeGalleryIndex - 1);
+}
+
+function closeFinanceGalleryOverlay() {
+  document.getElementById('financeGalleryOverlay')?.remove();
+  document.removeEventListener('keydown', financeGalleryKeydownHandler);
+}
+
+function closeFinanceLightbox() {
+  document.getElementById('financeLightbox')?.remove();
+}
+
+function financeGalleryShow(index) {
+  if (financeGalleryPhotos.length === 0) return;
+  financeGalleryIndex = ((index % financeGalleryPhotos.length) + financeGalleryPhotos.length) % financeGalleryPhotos.length;
+  const photo = financeGalleryPhotos[financeGalleryIndex];
+
+  let lightbox = document.getElementById('financeLightbox');
+  if (!lightbox) {
+    lightbox = document.createElement('div');
+    lightbox.id = 'financeLightbox';
+    lightbox.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.92); z-index:1100; display:flex; align-items:center; justify-content:center;';
+    document.body.appendChild(lightbox);
+  }
+  lightbox.innerHTML = `
+    <button id="financeLightboxClose" style="position:absolute; top:20px; right:24px; background:none; border:none; color:#fff; font-size:28px; cursor:pointer;">✕</button>
+    <button id="financeLightboxPrev" style="position:absolute; left:16px; top:50%; transform:translateY(-50%); background:rgba(255,255,255,0.1); border:none; color:#fff; font-size:28px; width:48px; height:48px; border-radius:50%; cursor:pointer;">←</button>
+    <img src="${photo.url}" style="max-width:88%; max-height:88%; object-fit:contain; border-radius:6px;" />
+    <button id="financeLightboxNext" style="position:absolute; right:16px; top:50%; transform:translateY(-50%); background:rgba(255,255,255,0.1); border:none; color:#fff; font-size:28px; width:48px; height:48px; border-radius:50%; cursor:pointer;">→</button>
+    <div style="position:absolute; bottom:20px; left:50%; transform:translateX(-50%); color:#ccc; font-size:13px;">${financeGalleryIndex + 1} / ${financeGalleryPhotos.length}</div>
+  `;
+  document.getElementById('financeLightboxClose').addEventListener('click', closeFinanceLightbox);
+  document.getElementById('financeLightboxPrev').addEventListener('click', () => financeGalleryShow(financeGalleryIndex - 1));
+  document.getElementById('financeLightboxNext').addEventListener('click', () => financeGalleryShow(financeGalleryIndex + 1));
+}
+
+function renderFinanceGalleryGrid(eventName) {
+  const overlay = document.getElementById('financeGalleryOverlay');
+  if (!overlay) return;
+  // Grid pakai grid-auto-rows (tinggi baris FIXED dalam piksel), BUKAN
+  // aspect-ratio -- sebelumnya pakai aspect-ratio dan tampilannya rusak
+  // (gambar meluber tumpang-tindih), kemungkinan karena tinggi baris
+  // grid "auto" belum pasti saat aspect-ratio dihitung. Tinggi baris
+  // pasti dari awal menghindari masalah itu sama sekali.
+  const gridHtml = financeGalleryPhotos.map((p, idx) => `
+    <div class="finance-gallery-thumb" data-index="${idx}" style="cursor:pointer; width:100%; height:100%; border-radius:6px; overflow:hidden; background:#111;">
+      <img src="${p.url}" loading="lazy" style="display:block; width:100%; height:100%; object-fit:cover;" />
+    </div>
+  `).join('');
+  overlay.innerHTML = `
+    <div style="background:var(--panel-bg, #14141c); border-radius:12px; width:min(920px, 92vw); max-height:86vh; display:flex; flex-direction:column; overflow:hidden;">
+      <div style="display:flex; align-items:center; justify-content:space-between; padding:16px 20px; border-bottom:1px solid var(--border, #2a2a35); flex-shrink:0;">
+        <div>
+          <div style="font-weight:700; font-size:16px;">${eventName}</div>
+          <div class="hint-text" style="font-size:12px;">${financeGalleryPhotos.length} foto terjual</div>
+        </div>
+        <button id="financeGalleryCloseBtn" class="btn btn-sm">✕ Tutup</button>
+      </div>
+      <div style="padding:16px 20px; overflow-y:auto; display:grid; grid-template-columns:repeat(auto-fill, minmax(120px, 1fr)); grid-auto-rows:120px; gap:10px;">
+        ${gridHtml || '<div class="hint-text">Belum ada foto tersimpan.</div>'}
+      </div>
+    </div>
+  `;
+  overlay.querySelector('#financeGalleryCloseBtn').addEventListener('click', closeFinanceGalleryOverlay);
+  overlay.querySelectorAll('.finance-gallery-thumb').forEach((el) => {
+    el.addEventListener('click', () => financeGalleryShow(parseInt(el.dataset.index, 10)));
+  });
+  document.addEventListener('keydown', financeGalleryKeydownHandler);
+}
+
+async function openFinanceEventGallery(eventName) {
+  const ev = financeEventsData.find((e) => e.name === eventName);
+  if (!ev || ev.isUngrouped) return; // baris tanpa FotoTree (per-transaksi) tidak punya galeri
+
+  const token = financeActiveToken();
+  if (!token) return;
+
+  const existing = document.getElementById('financeGalleryOverlay');
+  if (existing) existing.remove();
+  const overlay = document.createElement('div');
+  overlay.id = 'financeGalleryOverlay';
+  overlay.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.7); z-index:1000; display:flex; align-items:center; justify-content:center; padding:24px;';
+  overlay.innerHTML = `<div class="hint-text" style="color:#fff;">Mencari FotoTree "${eventName}"…</div>`;
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) closeFinanceGalleryOverlay(); });
+  document.body.appendChild(overlay);
+
+  // Pencarian nama lengkap dulu; kalau kosong, coba lagi dengan kata
+  // pertama saja -- nama panjang (apalagi ada angka tahun/kata banyak)
+  // kadang gagal ketemu di pencarian FotoYu walau FotoTree-nya beneran
+  // ada, jadi dicoba dipersempit dulu sebelum benar-benar nyerah.
+  let searchRes = await window.api.fotoyuSearchFototree(eventName, token).catch((e) => ({ ok: false, error: String(e.message || e) }));
+  if ((!searchRes.ok || !searchRes.items || searchRes.items.length === 0)) {
+    const firstWord = eventName.trim().split(/\s+/)[0];
+    if (firstWord && firstWord.length >= 3 && firstWord.toLowerCase() !== eventName.toLowerCase()) {
+      if (!document.getElementById('financeGalleryOverlay')) return;
+      overlay.innerHTML = `<div class="hint-text" style="color:#fff;">Mencari FotoTree "${firstWord}"…</div>`;
+      const fallbackRes = await window.api.fotoyuSearchFototree(firstWord, token).catch((e) => ({ ok: false, error: String(e.message || e) }));
+      if (fallbackRes.ok && fallbackRes.items && fallbackRes.items.length > 0) searchRes = fallbackRes;
+    }
+  }
+  if (!document.getElementById('financeGalleryOverlay')) return; // ditutup user sebelum selesai
+  if (!searchRes.ok || !searchRes.items || searchRes.items.length === 0) {
+    overlay.innerHTML = `<div style="color:#fff; text-align:center;">FotoTree "${eventName}" tidak ditemukan di FotoYu (mungkin sudah dihapus/diganti nama).<br /><button id="financeGalleryCloseBtn2" class="btn btn-sm" style="margin-top:12px;">Tutup</button></div>`;
+    document.getElementById('financeGalleryCloseBtn2')?.addEventListener('click', closeFinanceGalleryOverlay);
+    return;
+  }
+  const exact = searchRes.items.find((it) => it.name.toLowerCase() === eventName.toLowerCase());
+  const tree = exact || searchRes.items[0];
+
+  overlay.innerHTML = `<div class="hint-text" style="color:#fff;">Memuat foto "${eventName}"…</div>`;
+  const galleryRes = await window.api.fotoyuGetTreeGallery(tree.id, token).catch((e) => ({ ok: false, error: String(e.message || e) }));
+  if (!document.getElementById('financeGalleryOverlay')) return;
+  if (!galleryRes.ok) {
+    overlay.innerHTML = `<div style="color:#fff; text-align:center;">Gagal memuat foto: ${galleryRes.error}<br /><button id="financeGalleryCloseBtn2" class="btn btn-sm" style="margin-top:12px;">Tutup</button></div>`;
+    document.getElementById('financeGalleryCloseBtn2')?.addEventListener('click', closeFinanceGalleryOverlay);
+    return;
+  }
+  // PENTING: tree/v1/leaves mengembalikan foto dari SEMUA fotografer
+  // yang kontribusi ke FotoTree ini (event kayak lomba lari biasanya
+  // digarap bareng beberapa fotografer), BUKAN cuma yang terjual lewat
+  // akun aktif. Wajib disaring ke content_id yang beneran ada di
+  // riwayat penjualan akun ini (dikumpulkan pas scan) sebelum
+  // ditampilkan -- kalau tidak, bisa nampilin karya fotografer lain.
+  const ownContentIds = new Set(
+    (ev.transactions || []).map((t) => t.contentId).filter(Boolean)
+  );
+  const ownPhotos = galleryRes.photos.filter((p) => p.contentId && ownContentIds.has(p.contentId));
+  if (ownPhotos.length === 0) {
+    // Diagnostik: kalau SEMUA foto di tree ini punya contentId kosong
+    // (null) padahal ownContentIds ada isinya, itu tandanya field ID di
+    // endpoint tree/v1/leaves namanya beda dari yang ditebak -- bukan
+    // berarti benar-benar tidak ada yang cocok punya akun ini.
+    const leafContentIdCount = galleryRes.photos.filter((p) => p.contentId).length;
+    console.log('[Keuangan] Gallery no-match diagnostics:', {
+      totalLeafPhotos: galleryRes.photos.length,
+      leafPhotosWithContentId: leafContentIdCount,
+      ownContentIdsCount: ownContentIds.size,
+      sampleLeafKeys: galleryRes.sampleLeafKeys,
+      // Bandingkan NILAI asli (bukan cuma nama field) -- kalau field
+      // sama-sama terisi tapi tetap 0 match, kemungkinan formatnya beda
+      // (angka vs teks, skema ID beda sama sekali, dsb).
+      sampleOwnContentIds: Array.from(ownContentIds).slice(0, 5),
+      sampleLeafContentIds: galleryRes.photos.slice(0, 5).map((p) => p.contentId),
+    });
+    const diagHint = leafContentIdCount === 0 && galleryRes.photos.length > 0
+      ? ` (kemungkinan besar bug teknis, bukan beneran tidak ada yang cocok — cek Console/DevTools untuk detail field)`
+      : '';
+    const sampleOwn = Array.from(ownContentIds).slice(0, 3).join(', ');
+    const sampleLeaf = galleryRes.photos.slice(0, 3).map((p) => p.contentId).join(', ');
+    overlay.innerHTML = `<div style="color:#fff; text-align:center; max-width:480px; font-size:13px;">Tidak ada foto yang bisa dicocokkan sebagai milik akun ini di FotoTree "${eventName}"${diagHint}.<br /><br />Contoh ID dari transaksi (punya akun ini): ${sampleOwn || '(kosong)'}<br />Contoh ID dari foto FotoTree (leaf): ${sampleLeaf || '(kosong)'}<br /><button id="financeGalleryCloseBtn2" class="btn btn-sm" style="margin-top:12px;">Tutup</button></div>`;
+    document.getElementById('financeGalleryCloseBtn2')?.addEventListener('click', closeFinanceGalleryOverlay);
+    return;
+  }
+  financeGalleryPhotos = ownPhotos;
+  renderFinanceGalleryGrid(eventName);
+}
+
+document.getElementById('financeEventsRevealBtn')?.addEventListener('click', function () {
+  financeEventsRevealed = !financeEventsRevealed;
+  this.textContent = financeEventsRevealed ? '🙈' : '👁';
+  this.title = financeEventsRevealed ? 'Sembunyikan jumlah' : 'Tampilkan jumlah';
+  renderFinanceEventsTable();
+});
+
+document.getElementById('financeEventsFilterInput')?.addEventListener('input', function () {
+  financeEventsFilterText = this.value;
+  financeEventsPage = 1;
+  renderFinanceEventsTable();
+});
+
+document.getElementById('financeEventsSortSelect')?.addEventListener('change', function () {
+  financeEventsSortBy = this.value;
+  financeEventsPage = 1;
+  renderFinanceEventsTable();
+});
+
+async function loadFinanceEventsScanCached() {
+  const username = financeActiveUsername();
+  if (!username) return;
+  const cached = await window.api.loadFinanceEventsScan(username).catch(() => null);
+  if (cached && Array.isArray(cached.events)) {
+    financeEventsData = cached.events;
+    renderFinanceEventsTable();
+    const status = document.getElementById('financeEventsStatus');
+    if (status) {
+      const when = cached.scannedAt ? new Date(cached.scannedAt).toLocaleString('id-ID') : '';
+      status.textContent = `Terakhir diperbarui: ${when} — ${cached.scannedCount || 0} transaksi (${cached.rangeLabel || 'Riwayat Lengkap'})`;
+    }
+  }
+}
+
+function setFinanceEventsScanningUi(scanning) {
+  financeEventsScanning = scanning;
+  const recentBtn = document.getElementById('financeRecentBtn');
+  const fullBtn = document.getElementById('financeFullScanBtn');
+  const cancelBtn = document.getElementById('financeEventsCancelBtn');
+  if (recentBtn) recentBtn.disabled = scanning;
+  if (fullBtn) fullBtn.disabled = scanning;
+  if (cancelBtn) cancelBtn.style.display = scanning ? '' : 'none';
+}
+
+window.api.onFinanceScanProgress?.((data) => {
+  const status = document.getElementById('financeEventsStatus');
+  if (!status) return;
+  if (data.phase === 'history') {
+    status.textContent = `Memindai riwayat transaksi... halaman ${data.pagesScanned} (${data.receivedFound} penjualan ditemukan)`;
+  } else if (data.phase === 'details') {
+    status.textContent = `Membaca detail transaksi... ${data.checked}/${data.total}`;
+  } else if (data.phase === 'events') {
+    status.textContent = `Mencocokkan FotoTree/Event... ${data.checked}/${data.total}`;
+  }
+});
+
+// Gabungkan hasil scan BARU (fresh, dari rentang pendek "Riwayat
+// Terkini") ke data yang sudah ada di layar -- transaksi yang invoice
+// ID-nya sudah pernah tercatat TIDAK dihitung ulang (dedup), supaya
+// klik "Riwayat Terkini" berkali-kali aman, tidak dobel-hitung
+// Pendapatan. Grup yang kena tambahan dihitung ulang dari daftar
+// transaksinya sendiri (bukan ditambah manual) biar selalu konsisten.
+function mergeFreshFinanceEvents(existing, fresh) {
+  const seenInvoiceIds = new Set();
+  existing.forEach((e) => (e.transactions || []).forEach((t) => { if (t.invoiceId) seenInvoiceIds.add(t.invoiceId); }));
+
+  const byName = new Map(existing.map((e) => [e.name, e]));
+  // Grup ungrouped (per-transaksi) dikenali lewat isinya, bukan nama,
+  // karena namanya bisa beda kalau invoiceId sama tapi label tanggalnya
+  // (harusnya tidak akan tabrakan nama karena sudah termasuk invoiceId).
+
+  fresh.forEach((freshEvent) => {
+    const newTxs = (freshEvent.transactions || []).filter((t) => t.invoiceId && !seenInvoiceIds.has(t.invoiceId));
+    if (newTxs.length === 0) return; // semua transaksi di grup ini sudah pernah tercatat
+
+    newTxs.forEach((t) => seenInvoiceIds.add(t.invoiceId));
+
+    if (freshEvent.isUngrouped) {
+      // Transaksi ungrouped selalu jadi entri baru sendiri (1 entri = 1 transaksi)
+      existing.push({ ...freshEvent, transactions: newTxs });
+      return;
+    }
+
+    let target = byName.get(freshEvent.name);
+    if (!target) {
+      target = { name: freshEvent.name, pendapatan: 0, fotoSatuan: 0, videoSatuan: 0, paket: 0, laba: 0, beban: 0, transactions: [], isUngrouped: false };
+      byName.set(freshEvent.name, target);
+      existing.push(target);
+    }
+    target.transactions.push(...newTxs);
+    // Hitung ulang dari transactions supaya selalu konsisten (bukan +=
+    // manual yang rawan salah kalau fungsi ini kepanggil lebih dari sekali).
+    target.pendapatan = 0; target.fotoSatuan = 0; target.videoSatuan = 0; target.paket = 0; target.laba = 0; target.beban = 0;
+    target.transactions.forEach((t) => {
+      target.pendapatan += t.amount || 0;
+      target.laba += t.laba || 0;
+      target.beban += t.beban || 0;
+      if (t.kind === 'foto') target.fotoSatuan += 1;
+      if (t.kind === 'video') target.videoSatuan += 1;
+      if (t.kind === 'paket') target.paket += 1;
+    });
+  });
+
+  const grouped = existing.filter((e) => !e.isUngrouped).sort((a, b) => b.pendapatan - a.pendapatan);
+  const ungrouped = existing.filter((e) => e.isUngrouped).sort((a, b) => {
+    const ad = (a.transactions[0] && a.transactions[0].date) || '';
+    const bd = (b.transactions[0] && b.transactions[0].date) || '';
+    return bd.localeCompare(ad);
+  });
+  return [...grouped, ...ungrouped];
+}
+
+// "Riwayat Lengkap" — scan SEMUA riwayat dari awal (sinceDate=null),
+// dikelompokkan per FotoTree. MENIMPA data yang ada (ini scan otoritatif
+// lengkap), lalu disimpan permanen.
+document.getElementById('financeFullScanBtn')?.addEventListener('click', async () => {
+  const token = financeActiveToken();
+  const username = financeActiveUsername();
+  const status = document.getElementById('financeEventsStatus');
+  if (!token) {
+    if (status) status.textContent = 'Login FotoYu dulu untuk scan Keuangan.';
+    return;
+  }
+  setFinanceEventsScanningUi(true);
+  if (status) status.textContent = 'Memulai Riwayat Lengkap (bisa lama)...';
+  const res = await window.api.fotoyuScanFinanceEvents(token, null).catch((e) => ({ ok: false, error: String(e.message || e) }));
+  setFinanceEventsScanningUi(false);
+  if (!res.ok) {
+    if (status) status.textContent = `Gagal scan: ${res.error}`;
+    return;
+  }
+  if (res.cancelled) {
+    if (status) status.textContent = 'Scan dibatalkan.';
+    return;
+  }
+  // Kalau akun aktif sudah beda dari saat scan ini dimulai (user ganti
+  // akun sambil nunggu), hasil ini BUKAN buat akun yang lagi ditampilkan
+  // sekarang -- disimpan ke cache akun aslinya saja, tampilan TIDAK ditimpa.
+  if (username && financeActiveUsername() !== username) {
+    window.api.saveFinanceEventsScan(username, res.events, res.scannedCount, 'Riwayat Lengkap').catch(() => {});
+    return;
+  }
+  financeEventsData = res.events;
+  financeEventsPage = 1;
+  renderFinanceEventsTable();
+  if (status) {
+    status.textContent = `Riwayat Lengkap selesai — ${res.scannedCount} transaksi diperiksa.`;
+  }
+  if (username) {
+    window.api.saveFinanceEventsScan(username, res.events, res.scannedCount, 'Riwayat Lengkap').catch(() => {});
+  }
+});
+
+// "Riwayat Terkini" — scan cepat 14 hari terakhir, DIGABUNG ke data yang
+// sudah ada (dedup by invoiceId), bukan menimpa. Aman diklik berkali-kali.
+const FINANCE_RECENT_DAYS = 14;
+document.getElementById('financeRecentBtn')?.addEventListener('click', async () => {
+  const token = financeActiveToken();
+  const username = financeActiveUsername();
+  const status = document.getElementById('financeEventsStatus');
+  if (!token) {
+    if (status) status.textContent = 'Login FotoYu dulu untuk scan Keuangan.';
+    return;
+  }
+  const sinceDate = new Date();
+  sinceDate.setDate(sinceDate.getDate() - FINANCE_RECENT_DAYS);
+  setFinanceEventsScanningUi(true);
+  if (status) status.textContent = `Memulai Riwayat Terkini (${FINANCE_RECENT_DAYS} hari terakhir)...`;
+  const res = await window.api.fotoyuScanFinanceEvents(token, sinceDate.toISOString()).catch((e) => ({ ok: false, error: String(e.message || e) }));
+  setFinanceEventsScanningUi(false);
+  if (!res.ok) {
+    if (status) status.textContent = `Gagal scan: ${res.error}`;
+    return;
+  }
+  if (res.cancelled) {
+    if (status) status.textContent = 'Scan dibatalkan.';
+    return;
+  }
+  if (username && financeActiveUsername() !== username) {
+    // Akun sudah beda -- gabungkan ke cache akun ASLINYA (bukan yang
+    // lagi tampil sekarang), baca dulu cache-nya baru gabung & simpan.
+    const cached = await window.api.loadFinanceEventsScan(username).catch(() => null);
+    const merged = mergeFreshFinanceEvents((cached && cached.events) || [], res.events);
+    window.api.saveFinanceEventsScan(username, merged, merged.reduce((n, e) => n + (e.transactions || []).length, 0), 'Riwayat Lengkap').catch(() => {});
+    return;
+  }
+  financeEventsData = mergeFreshFinanceEvents(financeEventsData, res.events);
+  renderFinanceEventsTable();
+  if (status) status.textContent = `Riwayat Terkini selesai — ${res.scannedCount} transaksi diperiksa (${FINANCE_RECENT_DAYS} hari terakhir).`;
+  if (username) {
+    window.api.saveFinanceEventsScan(username, financeEventsData, financeEventsData.reduce((n, e) => n + (e.transactions || []).length, 0), 'Riwayat Lengkap').catch(() => {});
+  }
+});
+
+document.getElementById('financeEventsCancelBtn')?.addEventListener('click', () => {
+  window.api.fotoyuScanFinanceEventsCancel().catch(() => {});
+  const status = document.getElementById('financeEventsStatus');
+  if (status) status.textContent = 'Membatalkan...';
+});
 
 // =====================================================================
 // FOTO TERJUAL — "Kirim Hires" (auto-resend sold photos, added 2026-08-16)
